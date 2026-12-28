@@ -3,6 +3,7 @@ package imgutil
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"testing"
 )
 
@@ -81,5 +82,82 @@ func TestHasAlphaAndFlatten(t *testing.T) {
 	opaque.SetNRGBA(0, 0, color.NRGBA{A: 255})
 	if HasAlpha(opaque) {
 		t.Error("opaque flagged as alpha")
+	}
+}
+
+func TestFocusFindsDetail(t *testing.T) {
+	// Flat grey picture with a high-contrast skin-coloured blob on the right.
+	m := image.NewNRGBA(image.Rect(0, 0, 200, 100))
+	for y := 0; y < 100; y++ {
+		for x := 0; x < 200; x++ {
+			m.SetNRGBA(x, y, color.NRGBA{120, 120, 120, 255})
+		}
+	}
+	for y := 20; y < 50; y++ {
+		for x := 140; x < 180; x++ {
+			m.SetNRGBA(x, y, color.NRGBA{224, 172, 140, 255})
+		}
+	}
+	dx, dy := Focus(m)
+	if dx < 0.2 || dy > 0 {
+		t.Errorf("focus offset (%.2f,%.2f); want right and upper", dx, dy)
+	}
+	flat := image.NewNRGBA(image.Rect(0, 0, 50, 50))
+	if dx, dy := Focus(flat); dx != 0 || dy != 0 {
+		t.Errorf("flat image focus (%v,%v)", dx, dy)
+	}
+	if dx, dy := Focus(image.NewNRGBA(image.Rect(0, 0, 2, 2))); dx != 0 || dy != 0 {
+		t.Error("tiny image")
+	}
+}
+
+func TestResizeAveragesAndKeepsAlpha(t *testing.T) {
+	// 4x4 checkerboard of black/white averages to mid grey at 2x2... at 1x1.
+	m := image.NewNRGBA(image.Rect(0, 0, 4, 4))
+	for y := 0; y < 4; y++ {
+		for x := 0; x < 4; x++ {
+			v := uint8(0)
+			if (x+y)%2 == 0 {
+				v = 255
+			}
+			m.SetNRGBA(x, y, color.NRGBA{v, v, v, 255})
+		}
+	}
+	r := ResizeTo(m, 1, 1)
+	if c := r.NRGBAAt(0, 0); c.R < 126 || c.R > 129 || c.A != 255 {
+		t.Errorf("checkerboard avg %v", c)
+	}
+	// Non-integer ratio: uniform colour must stay uniform.
+	u := image.NewNRGBA(image.Rect(0, 0, 10, 7))
+	draw.Draw(u, u.Bounds(), &image.Uniform{color.NRGBA{10, 200, 90, 255}}, image.Point{}, draw.Src)
+	r = ResizeTo(u, 3, 2)
+	for y := 0; y < 2; y++ {
+		for x := 0; x < 3; x++ {
+			if c := r.NRGBAAt(x, y); c != (color.NRGBA{10, 200, 90, 255}) {
+				t.Errorf("(%d,%d)=%v", x, y, c)
+			}
+		}
+	}
+	// Half transparent red stays red with half alpha; transparent pixels do not bleed black.
+	a := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	a.SetNRGBA(0, 0, color.NRGBA{255, 0, 0, 255})
+	r = ResizeTo(a, 1, 1)
+	if c := r.NRGBAAt(0, 0); c.R != 255 || c.G != 0 || c.A < 126 || c.A > 129 {
+		t.Errorf("alpha avg %v", c)
+	}
+	// YCbCr source path.
+	y := image.NewYCbCr(image.Rect(0, 0, 8, 8), image.YCbCrSubsampleRatio420)
+	for i := range y.Y {
+		y.Y[i] = 128
+	}
+	for i := range y.Cb {
+		y.Cb[i], y.Cr[i] = 128, 128
+	}
+	if c := ResizeTo(y, 2, 2).NRGBAAt(1, 1); c.R < 126 || c.R > 130 || c.A != 255 {
+		t.Errorf("ycbcr %v", c)
+	}
+	// Resize never upscales.
+	if Resize(u, 100) != image.Image(u) {
+		t.Error("small image must be returned unchanged")
 	}
 }
