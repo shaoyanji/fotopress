@@ -72,12 +72,14 @@ type PhotoRef struct {
 	Hidden   bool      `json:"hidden,omitempty"`
 	Score    float64   `json:"score,omitempty"`
 	BurstOf  string    `json:"burstOf,omitempty"` // sha of the burst primary, if a hidden duplicate
+	FocusX   float64   `json:"focusX,omitempty"`  // focal point offset from centre, -0.5..0.5
+	FocusY   float64   `json:"focusY,omitempty"`
 }
 
 // PhotoRefFrom converts an ingest result into a project reference.
 func PhotoRefFrom(p *ingest.Photo) PhotoRef {
 	return PhotoRef{Path: p.Path, SHA256: p.SHA256, Width: p.Width, Height: p.Height,
-		Taken: p.Taken, HasAlpha: p.HasAlpha, Score: p.Score}
+		Taken: p.Taken, HasAlpha: p.HasAlpha, Score: p.Score, FocusX: p.FocusX, FocusY: p.FocusY}
 }
 
 // ItemKind distinguishes frame types.
@@ -86,26 +88,47 @@ type ItemKind string
 const (
 	ItemPhoto ItemKind = "photo"
 	ItemText  ItemKind = "text"
+	ItemRect  ItemKind = "rect" // solid fill, optionally translucent (Color, Opacity)
 )
+
+// Crop is a window into the orientation-corrected source image in
+// normalised coordinates (0..1, origin top-left).
+type Crop struct {
+	X float64 `json:"x"`
+	Y float64 `json:"y"`
+	W float64 `json:"w"`
+	H float64 `json:"h"`
+}
 
 // Item is a positioned element. Coordinates are millimetres from the top-left
 // of the trim box; negative values and values beyond the page extend into the
 // bleed.
 type Item struct {
-	Kind    ItemKind `json:"kind"`
-	X       float64  `json:"x"`
-	Y       float64  `json:"y"`
-	W       float64  `json:"w"`
-	H       float64  `json:"h"`
-	Photo   string   `json:"photo,omitempty"`  // SHA256 of a PhotoRef
-	Zoom    float64  `json:"zoom,omitempty"`   // >=1, 0 means 1
-	FocusX  float64  `json:"focusX,omitempty"` // crop focus 0..1, 0 means 0.5 via FocusSet
-	FocusY  float64  `json:"focusY,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	Font    string   `json:"font,omitempty"`
-	SizePt  float64  `json:"sizePt,omitempty"`
-	Color   string   `json:"color,omitempty"`
-	Opacity float64  `json:"opacity,omitempty"` // 0 means 1
+	Kind  ItemKind `json:"kind"`
+	X     float64  `json:"x"`
+	Y     float64  `json:"y"`
+	W     float64  `json:"w"`
+	H     float64  `json:"h"`
+	Photo string   `json:"photo,omitempty"` // SHA256 of a PhotoRef
+
+	// Photo cropping. If Crop is set it is used verbatim (the frame shows
+	// exactly that window). Otherwise the image is cover-fitted, magnified by
+	// Zoom (>=1, 0 means 1) and positioned by FocusX/FocusY, offsets from the
+	// centre in -0.5..0.5 (zero value = centred).
+	Crop   *Crop   `json:"crop,omitempty"`
+	Zoom   float64 `json:"zoom,omitempty"`
+	FocusX float64 `json:"focusX,omitempty"`
+	FocusY float64 `json:"focusY,omitempty"`
+
+	Text     string  `json:"text,omitempty"`
+	Font     string  `json:"font,omitempty"` // "sans", "sans-bold", "sans-italic"
+	SizePt   float64 `json:"sizePt,omitempty"`
+	Align    string  `json:"align,omitempty"`    // "left" (default), "center", "right"
+	Rotate   float64 `json:"rotate,omitempty"`   // degrees counter-clockwise about (X, Y)
+	Tracking float64 `json:"tracking,omitempty"` // extra letter spacing in pt
+	Shadow   bool    `json:"shadow,omitempty"`
+	Color    string  `json:"color,omitempty"`   // "#rrggbb"
+	Opacity  float64 `json:"opacity,omitempty"` // 0 means 1
 }
 
 // Page holds the items of one page (books) or one month sheet (calendars).
@@ -125,6 +148,17 @@ type CalendarSettings struct {
 	PunchMM    float64          `json:"punchMM,omitempty"` // Wire-O punch safe zone from the top edge
 }
 
+// Cover holds the wraparound cover content of a photobook.
+type Cover struct {
+	Title     string `json:"title,omitempty"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	SpineText string `json:"spineText,omitempty"`
+	BackText  string `json:"backText,omitempty"`
+	Photo     string `json:"photo,omitempty"`     // SHA256 of the front photo
+	Color     string `json:"color,omitempty"`     // background, default white
+	TextColor string `json:"textColor,omitempty"` // default #222222
+}
+
 // Project is the root document.
 type Project struct {
 	Version  int       `json:"version"`
@@ -137,6 +171,10 @@ type Project struct {
 	Binding  Binding `json:"binding,omitempty"`
 	PaperGSM int     `json:"paperGsm,omitempty"`
 	BleedMM  float64 `json:"bleedMM"`
+	// SpineMM overrides the estimated spine width, e.g. with a value reported
+	// by the print provider. Zero means estimate from page count and paper.
+	SpineMM float64 `json:"spineMM,omitempty"`
+	Cover   *Cover  `json:"cover,omitempty"`
 
 	Photos   []PhotoRef        `json:"photos"`
 	Pages    []Page            `json:"pages"`

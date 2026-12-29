@@ -110,6 +110,8 @@ func Preflight(p *Project) Report {
 				preflightPhoto(&r, p, pi, ii, it, size, bleed)
 			case ItemText:
 				preflightText(&r, p, pi, ii, it, size)
+			case ItemRect:
+				// decorative fill: no print rules apply
 			default:
 				r.add(Error, "item-kind", pi, ii, "unknown item kind %q", it.Kind)
 			}
@@ -128,7 +130,7 @@ func preflightPhoto(r *Report, p *Project, pi, ii int, it Item, size Size, bleed
 		r.add(Error, "frame-size", pi, ii, "frame has non-positive size")
 		return
 	}
-	dpi := EffectiveDPI(ref.Width, ref.Height, it.W, it.H, it.Zoom)
+	dpi := CropDPI(ref.Width, ref.Height, it.ResolveCrop(ref.Width, ref.Height), it.W, it.H)
 	switch DPISeverity(dpi) {
 	case Error:
 		r.add(Error, "dpi", pi, ii, "effective resolution %.0f DPI is below %.0f", dpi, DPIMinimum)
@@ -146,6 +148,9 @@ func preflightPhoto(r *Report, p *Project, pi, ii int, it Item, size Size, bleed
 		{"bottom", it.Y + it.H - size.H},
 	}
 	for _, e := range edges {
+		if p.Type == Photobook && e.name == gutterEdge(pi) && e.out >= -eps && e.out <= eps {
+			continue // the binding edge is folded, not trimmed: no bleed needed
+		}
 		switch {
 		case e.out > bleed+eps:
 			r.add(Error, "outside-bleed", pi, ii, "%s edge extends %.1f mm past the trim, beyond the %.1f mm bleed", e.name, e.out, bleed)
@@ -157,6 +162,15 @@ func preflightPhoto(r *Report, p *Project, pi, ii int, it Item, size Size, bleed
 			}
 		}
 	}
+}
+
+// gutterEdge names the page edge next to the binding. Page 0 is a
+// right-hand page, so its binding edge is the left one.
+func gutterEdge(pi int) string {
+	if pi%2 == 0 {
+		return "left"
+	}
+	return "right"
 }
 
 func preflightText(r *Report, p *Project, pi, ii int, it Item, size Size) {

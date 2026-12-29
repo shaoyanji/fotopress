@@ -35,6 +35,10 @@ const (
 	ProxySize    = 1600 // longer edge of the image handed to Options.OnImage
 )
 
+// DefaultMaxWorkers caps the default pool size: each worker holds one fully
+// decoded image, so memory grows with the pool.
+const DefaultMaxWorkers = 6
+
 var supportedExt = map[string]bool{
 	".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
 	".tif": true, ".tiff": true,
@@ -60,11 +64,13 @@ type Photo struct {
 	Sharpness   float64   `json:"sharpness"`
 	Exposure    float64   `json:"exposurePenalty"`
 	Score       float64   `json:"score"`
+	FocusX      float64   `json:"focusX"` // focal point offset from centre, -0.5..0.5
+	FocusY      float64   `json:"focusY"`
 }
 
 // Options configure Scan.
 type Options struct {
-	// Workers bounds concurrent decodes. Zero means runtime.NumCPU().
+	// Workers bounds concurrent decodes. Zero means min(NumCPU, DefaultMaxWorkers).
 	Workers int
 	// Recursive walks sub-directories of directory arguments.
 	Recursive bool
@@ -128,7 +134,7 @@ func Scan(ctx context.Context, paths []string, opt Options) ([]*Photo, error) {
 	}
 	workers := opt.Workers
 	if workers <= 0 {
-		workers = runtime.NumCPU()
+		workers = min(runtime.NumCPU(), DefaultMaxWorkers)
 	}
 	jobs := make(chan string)
 	var mu sync.Mutex
@@ -218,18 +224,25 @@ func IngestFile(path string, onImage func(*Photo, image.Image)) (*Photo, error) 
 	}
 	data = nil
 	p.HasAlpha = imgutil.HasAlpha(img)
-	img = imgutil.ApplyOrientation(img, p.Orientation)
 	b := img.Bounds()
 	p.Width, p.Height = b.Dx(), b.Dy()
+	if p.Orientation >= 5 {
+		p.Width, p.Height = p.Height, p.Width
+	}
+	// Downscale before rotating so the full-resolution decode is the only
+	// large allocation per worker.
+	proxy := imgutil.ApplyOrientation(imgutil.Resize(img, ProxySize), p.Orientation)
+	img = nil
 
-	small := imgutil.Resize(img, AnalysisSize)
+	small := imgutil.Resize(proxy, AnalysisSize)
 	p.DHash = DHash(small)
 	p.Sharpness = Sharpness(small)
 	p.Exposure = ExposurePenalty(small)
 	p.Score = Quality(p.Sharpness, p.Exposure)
+	p.FocusX, p.FocusY = imgutil.Focus(small)
 
 	if onImage != nil {
-		onImage(p, imgutil.Resize(img, ProxySize))
+		onImage(p, proxy)
 	}
 	return p, nil
 }

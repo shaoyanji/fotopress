@@ -277,7 +277,7 @@ func TestPreflightPhotoRules(t *testing.T) {
 	}
 	r := Preflight(p)
 	c := codes(r)
-	if c["dpi"] < 1 || c["missing-bleed"] != 2 || c["partial-bleed"] != 1 || c["outside-bleed"] != 1 ||
+	if c["dpi"] < 1 || c["missing-bleed"] != 1 || c["partial-bleed"] != 1 || c["outside-bleed"] != 1 ||
 		c["missing-photo"] != 1 || c["frame-size"] != 1 || c["item-kind"] != 1 {
 		t.Errorf("codes=%v issues=%+v", c, r.Issues)
 	}
@@ -362,5 +362,57 @@ func TestCloneIsDeep(t *testing.T) {
 	c.Photos[0].Path = "changed"
 	if p.Pages[0].Items[0].X == 99 || p.Photos[0].Path == "changed" {
 		t.Error("clone shares memory")
+	}
+}
+
+func TestCoverCrop(t *testing.T) {
+	// 3:2 landscape photo into a square frame: full height, 2/3 of width, centred.
+	c := CoverCrop(3000, 2000, 100, 100, 1, 0, 0)
+	if c.H != 1 || c.W < 0.666 || c.W > 0.667 || c.X < 0.166 || c.X > 0.167 || c.Y != 0 {
+		t.Errorf("%+v", c)
+	}
+	// Focus fully right slides the window to the right edge.
+	if c := CoverCrop(3000, 2000, 100, 100, 1, 0.5, 0); c.X+c.W < 0.9999 {
+		t.Errorf("%+v", c)
+	}
+	// Portrait photo into landscape frame, zoom 2 halves the window.
+	c = CoverCrop(2000, 3000, 200, 100, 2, 0, 0)
+	if c.W != 0.5 || c.H < 0.1666 || c.H > 0.1667 {
+		t.Errorf("%+v", c)
+	}
+	// Explicit crop wins; DPI uses the window.
+	it := Item{W: 100, H: 100, Crop: &Crop{0, 0, 0.5, 0.5}}
+	if got := it.ResolveCrop(3000, 2000); got != *it.Crop {
+		t.Error("explicit crop ignored")
+	}
+	if d := CropDPI(3000, 2000, Crop{0, 0, 0.5, 1}, 100, 100); d < 380 || d > 382 { // 1500px/100mm
+		t.Errorf("dpi %v", d)
+	}
+	if CoverCrop(0, 0, 1, 1, 1, 0, 0) != (Crop{0, 0, 1, 1}) {
+		t.Error("degenerate")
+	}
+	// CropDPI agrees with EffectiveDPI for cover-fit.
+	cc := CoverCrop(6000, 4000, 297, 210, 1.3, 0.1, -0.2)
+	a, b := CropDPI(6000, 4000, cc, 297, 210), EffectiveDPI(6000, 4000, 297, 210, 1.3)
+	if a < b-0.01 || a > b+0.01 {
+		t.Errorf("CropDPI %v vs EffectiveDPI %v", a, b)
+	}
+}
+
+func TestPreflightGutterEdgeNeedsNoBleed(t *testing.T) {
+	p := sampleBook(t)
+	p.Pages = []Page{
+		// right-hand page: left edge on the trim line is the binding edge
+		{Items: []Item{{Kind: ItemPhoto, Photo: "aa", X: 0, Y: -3, W: 300, H: 216}}},
+		// left-hand page: right edge flush with trim is the binding edge
+		{Items: []Item{{Kind: ItemPhoto, Photo: "aa", X: -3, Y: -3, W: 300, H: 216}}},
+	}
+	if r := Preflight(p); !r.OK() || r.Warnings != 0 {
+		t.Errorf("gutter edges flagged: %+v", r.Issues)
+	}
+	// The outer edge on the trim line is still an error.
+	p.Pages[0].Items[0].X, p.Pages[0].Items[0].W = 0, 297
+	if c := codes(Preflight(p)); c["missing-bleed"] != 1 {
+		t.Errorf("outer edge flush with trim should fail: %v", c)
 	}
 }
