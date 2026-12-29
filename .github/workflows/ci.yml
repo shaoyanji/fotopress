@@ -29,8 +29,9 @@ jobs:
       - name: Install Gio's Linux development headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libvulkan-dev \
-            libegl1-mesa-dev libgles2-mesa-dev libx11-dev libxcursor-dev libxfixes-dev
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev libegl1-mesa-dev libgles2-mesa-dev libx11-dev libx11-xcb-dev \
+            libxcursor-dev libxfixes-dev libffi-dev
       - run: go vet -tags gui ./...
       - name: Widget and input tests (no window needed)
         run: go test -race -count=1 -tags gui ./internal/ui/...

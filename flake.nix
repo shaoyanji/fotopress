@@ -32,14 +32,14 @@
           ldflags = [ "-s" "-w" ];
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
           buildInputs = with pkgs; [
-            wayland libxkbcommon vulkan-headers vulkan-loader libGL
-            xorg.libX11 xorg.libXcursor xorg.libXfixes
+            wayland libxkbcommon vulkan-headers vulkan-loader libGL libffi
+            xorg.libX11 xorg.libxcb xorg.libXcursor xorg.libXfixes
           ];
           # Gio loads these at run time.
           postFixup = ''
             wrapProgram $out/bin/fotopress-gui \
               --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (with pkgs; [
-                wayland libxkbcommon vulkan-loader libGL xorg.libX11 xorg.libXcursor xorg.libXfixes
+                wayland libxkbcommon vulkan-loader libGL libffi xorg.libX11 xorg.libxcb xorg.libXcursor xorg.libXfixes
               ])}
           '';
         };
@@ -52,11 +52,11 @@
           packages = with pkgs; [
             go gopls gotools pkg-config
             wayland wayland-protocols libxkbcommon
-            vulkan-headers vulkan-loader libGL
-            xorg.libX11 xorg.libXcursor xorg.libXfixes
+            vulkan-headers vulkan-loader libGL libffi
+            xorg.libX11 xorg.libxcb xorg.libXcursor xorg.libXfixes
           ];
           shellHook = ''
-            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (with pkgs; [ wayland libxkbcommon vulkan-loader libGL xorg.libX11 xorg.libXcursor xorg.libXfixes ])}:$LD_LIBRARY_PATH
+            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (with pkgs; [ wayland libxkbcommon vulkan-loader libGL libffi xorg.libX11 xorg.libxcb xorg.libXcursor xorg.libXfixes ])}:$LD_LIBRARY_PATH
             echo "headless:  CGO_ENABLED=0 go test ./..."
             echo "gui:       go run -tags gui ./cmd/fotopress-gui"
           '';
