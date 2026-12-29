@@ -4,7 +4,7 @@ Native, bloat-free photobook and calendar builder with print-API order routing.
 
 Status: Phases 1-3 (headless engines and CLI) are in progress; the Gio UI follows in Phase 4.
 
-Phase 2 adds layout, a pure-Go PDF writer and PDF export.
+Phase 2 adds layout, a pure-Go PDF writer and PDF export. Phase 3 adds local printing, the print-provider adapters, the cheapest-price router and the CLI.
 
 | Package | Purpose |
 | --- | --- |
@@ -22,3 +22,20 @@ Build and test (pure Go, `CGO_ENABLED=0` works; `-race` needs cgo):
 go vet ./...
 go test -race -count=1 ./...
 ```
+
+## Command line
+
+```sh
+fotopress auto-book ./photos --format a4-landscape --binding hardcover --out ./out
+fotopress auto-calendar ./photos --year 2027 --region DE-BW --event "05-14=Annas Geburtstag" --out ./out
+fotopress local-print ./photos --paper 10x15 --nup 4 --sheet a4 --finish luster --dispatch --dry-run
+fotopress quote --project ./out/book.fpress.json --country DE
+fotopress order --project ./out/book.fpress.json                      # sandbox / draft
+fotopress order --project ./out/book.fpress.json --live               # prints a fingerprint and stops
+fotopress order --project ./out/book.fpress.json --live --confirm-sha256 <fingerprint>
+```
+
+Copy `config.example.toml` to `~/.config/fotopress/config.toml` (mode 0600) for API keys, SKU overrides, the S3/R2 bucket and the default recipient.
+Prices are never hard-coded: every figure comes from a live provider quote.
+
+`--no-output-intent` omits the sRGB output intent if a printer rejects it. `order` refuses live orders when preflight reports errors, and always asks for the confirmation fingerprint, which covers provider, SKU, price, address and the SHA-256 of every print file.

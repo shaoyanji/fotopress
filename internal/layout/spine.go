@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/shaoyanji/fotopress/internal/project"
@@ -69,4 +70,32 @@ func NewCoverGeometry(page project.Size, spine, wrap, bleed float64) CoverGeomet
 	g.SpineX = wrap + page.W
 	g.FrontX = wrap + page.W + spine
 	return g
+}
+
+// CoverDimensions are exact flat-cover measurements reported by a print
+// provider, in millimetres. TotalW and TotalH include the provider's bleed.
+type CoverDimensions struct {
+	TotalW, TotalH float64
+	SpineMM        float64
+}
+
+// NewCoverGeometryFromDims builds the cover from provider-reported dimensions,
+// which override the spine, board and wrap estimates. The spine is centred;
+// the wrap is taken from the extra height beyond the page height.
+func NewCoverGeometryFromDims(page project.Size, d CoverDimensions, bleed float64) (CoverGeometry, error) {
+	w, h := d.TotalW-2*bleed, d.TotalH-2*bleed
+	if w <= 0 || h <= 0 || d.SpineMM < 0 {
+		return CoverGeometry{}, fmt.Errorf("layout: invalid cover dimensions %+v", d)
+	}
+	wrap := (h - page.H) / 2
+	if wrap < -0.5 || w < 2*page.W+d.SpineMM-1 {
+		return CoverGeometry{}, fmt.Errorf("layout: cover %.1f x %.1f mm (spine %.1f) is smaller than two %.0f x %.0f mm pages",
+			w, h, d.SpineMM, page.W, page.H)
+	}
+	wrap = math.Max(0, wrap)
+	g := CoverGeometry{W: w, H: h, Wrap: wrap, Spine: d.SpineMM, Bleed: bleed, PageW: page.W, PageH: page.H}
+	g.BackX = wrap
+	g.FrontX = w - wrap - page.W
+	g.SpineX = (w - d.SpineMM) / 2
+	return g, nil
 }

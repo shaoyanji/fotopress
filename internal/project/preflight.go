@@ -130,6 +130,17 @@ func preflightPhoto(r *Report, p *Project, pi, ii int, it Item, size Size, bleed
 		r.add(Error, "frame-size", pi, ii, "frame has non-positive size")
 		return
 	}
+	if p.Type == Calendar && p.Calendar != nil && p.Calendar.PunchMM > 0 {
+		c := it.ResolveCrop(ref.Width, ref.Height)
+		fx, fy := 0.5+ref.FocusX, 0.5+ref.FocusY // focal point in image coordinates
+		if c.W > 0 && c.H > 0 && fx >= c.X && fx <= c.X+c.W && fy >= c.Y && fy <= c.Y+c.H {
+			py := it.Y + (fy-c.Y)/c.H*it.H
+			px := it.X + (fx-c.X)/c.W*it.W
+			if py >= 0 && py < p.Calendar.PunchMM && px >= 0 && px <= size.W {
+				r.add(Warning, "punch-focal", pi, ii, "the photo's focal point lies inside the %.0f mm Wire-O punch zone", p.Calendar.PunchMM)
+			}
+		}
+	}
 	dpi := CropDPI(ref.Width, ref.Height, it.ResolveCrop(ref.Width, ref.Height), it.W, it.H)
 	switch DPISeverity(dpi) {
 	case Error:

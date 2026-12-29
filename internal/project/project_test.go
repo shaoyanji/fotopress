@@ -416,3 +416,81 @@ func TestPreflightGutterEdgeNeedsNoBleed(t *testing.T) {
 		t.Errorf("outer edge flush with trim should fail: %v", c)
 	}
 }
+
+func TestCustomSizeAndPrintsType(t *testing.T) {
+	p, err := New(Prints, "p", CustomFormat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.TrimSize(); err == nil {
+		t.Error("custom without size must fail")
+	}
+	p.CustomSize = &Size{W: 100, H: 150}
+	if s, err := p.TrimSize(); err != nil || s.W != 100 {
+		t.Errorf("%v %v", s, err)
+	}
+	// Odd page counts are fine for prints.
+	p.Photos = []PhotoRef{{SHA256: "a", Width: 3000, Height: 2000}}
+	p.Pages = []Page{{Items: []Item{{Kind: ItemPhoto, Photo: "a", X: -2.5, Y: -2.5, W: 105, H: 155}}}}
+	p.BleedMM = 2.5
+	if r := Preflight(p); !r.OK() {
+		t.Errorf("%+v", r.Issues)
+	}
+}
+
+func TestPreflightWarnsWhenFocalPointInPunchZone(t *testing.T) {
+	cal, _ := New(Calendar, "c", "a4-portrait")
+	cal.Photos = []PhotoRef{
+		{SHA256: "hi", Width: 6000, Height: 4000, FocusY: -0.45}, // focus near the top edge
+		{SHA256: "mid", Width: 6000, Height: 4000},
+	}
+	full := func(sha string) Item {
+		return Item{Kind: ItemPhoto, Photo: sha, X: -3, Y: -3, W: 216, H: 160, Zoom: 1, FocusY: -0.45}
+	}
+	cal.Pages = make([]Page, 12)
+	cal.Pages[0] = Page{Items: []Item{full("hi")}}
+	cal.Pages[1] = Page{Items: []Item{full("mid")}}
+	r := Preflight(cal)
+	n := 0
+	for _, i := range r.Issues {
+		if i.Code == "punch-focal" {
+			n++
+			if i.Page != 0 || i.Severity != Warning {
+				t.Errorf("%+v", i)
+			}
+		}
+	}
+	if n != 1 || !r.OK() {
+		t.Errorf("punch-focal warnings=%d ok=%v issues=%+v", n, r.OK(), r.Issues)
+	}
+}
+
+func TestSaveResolvesRelativeWorkingDirectoryPaths(t *testing.T) {
+	root := t.TempDir()
+	photos := filepath.Join(root, "photos")
+	proj := filepath.Join(root, "out")
+	os.MkdirAll(photos, 0o755)
+	os.MkdirAll(proj, 0o755)
+	os.WriteFile(filepath.Join(photos, "a.jpg"), []byte("x"), 0o644)
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	if err := os.Chdir(root); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := New(Photobook, "x", "a4-portrait")
+	p.Photos = []PhotoRef{{Path: "photos/a.jpg", SHA256: "aa"}} // relative to the working directory
+	file := filepath.Join("out", "p.fpress.json")
+	if err := Save(file, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(wd); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(filepath.Join(proj, "p.fpress.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want, _ := filepath.EvalSymlinks(filepath.Join(photos, "a.jpg")); func() string { g, _ := filepath.EvalSymlinks(got.Photos[0].Path); return g }() != want {
+		t.Errorf("path after reload %q does not point at %q", got.Photos[0].Path, want)
+	}
+}

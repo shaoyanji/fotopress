@@ -59,10 +59,24 @@ func (m Marks) margin() float64 {
 	return m.MarginMM
 }
 
+// BleedMode says on which edges artwork must carry bleed.
+type BleedMode int
+
+const (
+	// ThreeEdge leaves artwork on the binding edge flush with the trim; the
+	// writer does not extend it. Layout supplies bleed on the other edges.
+	ThreeEdge BleedMode = iota
+	// FourEdge makes Page.Image extend any frame that sits flush against a
+	// trim edge into the bleed, so every edge of the page carries bleed
+	// (providers such as Lulu require this for interior pages).
+	FourEdge
+)
+
 // PageSpec describes page geometry in millimetres.
 type PageSpec struct {
 	TrimW, TrimH float64
 	Bleed        float64
+	BleedMode    BleedMode
 	Marks        Marks
 }
 
@@ -82,6 +96,11 @@ type Page struct {
 	images map[string]int
 	alphas map[string]string // gs resource -> alpha
 	closed bool
+
+	// Current logical page size and scale; they differ from spec inside Cell.
+	curW, curH float64
+	scale      float64
+	inCell     bool
 }
 
 // Boxes returns the page boxes in points: media, bleed and trim, each as
@@ -115,6 +134,7 @@ func (d *Doc) NewPage(spec PageSpec) (*Page, error) {
 		totalW: spec.TrimW + 2*spec.Bleed + 2*m, totalH: spec.TrimH + 2*spec.Bleed + 2*m,
 		fonts: map[string]int{}, images: map[string]int{}, alphas: map[string]string{},
 	}
+	p.curW, p.curH, p.scale = spec.TrimW, spec.TrimH, 1
 	d.page = p
 	p.drawMarks()
 	return p, nil
@@ -297,4 +317,28 @@ func sortedKeys(m map[string]int) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+// Cell draws into a rectangle (x, y, w, h mm) of the current page as if it
+// were a page of its own, scaled by scale (1 = real size) and clipped to the
+// rectangle. Inside draw, coordinates are millimetres from the top-left of
+// the cell's unscaled area (so a page of size w/scale x h/scale can be drawn
+// unchanged). It is used for N-up imposition.
+func (p *Page) Cell(x, y, w, h, scale float64, draw func()) {
+	if scale <= 0 {
+		scale = 1
+	}
+	ax, ay := p.px(x), p.py(y+h)
+	saved := *p
+	p.op("q")
+	p.op("%s %s %s %s re W n", fmtNum(ax), fmtNum(ay), fmtNum(w*MMToPt), fmtNum(h*MMToPt))
+	p.op("%s 0 0 %s %s %s cm", fmtNum(scale), fmtNum(scale), fmtNum(ax), fmtNum(ay))
+	p.off, p.totalH = 0, h/scale
+	p.curW, p.curH = w/scale, h/scale
+	p.scale *= scale
+	p.inCell = true
+	draw()
+	p.op("Q")
+	p.off, p.totalH = saved.off, saved.totalH
+	p.curW, p.curH, p.scale, p.inCell = saved.curW, saved.curH, saved.scale, saved.inCell
 }

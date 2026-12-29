@@ -88,6 +88,9 @@ func Collect(paths []string, recursive bool) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
 	add := func(p string) {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
 		if supportedExt[strings.ToLower(filepath.Ext(p))] && !seen[p] {
 			seen[p] = true
 			out = append(out, p)

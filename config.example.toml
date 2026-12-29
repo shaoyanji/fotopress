@@ -1,0 +1,61 @@
+# Copy to ~/.config/fotopress/config.toml and run: chmod 600 ~/.config/fotopress/config.toml
+# fotopress refuses to read a file containing secrets that is group- or world-readable.
+# Every secret can instead come from the environment (FOTOPRESS_PRODIGI_API_KEY,
+# FOTOPRESS_GELATO_API_KEY, FOTOPRESS_LULU_CLIENT_KEY, FOTOPRESS_LULU_CLIENT_SECRET,
+# FOTOPRESS_S3_ACCESS_KEY, FOTOPRESS_S3_SECRET_KEY).
+
+[prodigi]
+api_key = ""
+sandbox = true                 # false only together with `fotopress order --live`
+shipping_method = "Budget"
+# page_count_excludes_cover = false   # photobook pageCount = interior pages + 1 cover page
+# Override or add SKUs. Keys are "<type>/<format>[/<binding>]".
+[prodigi.skus]
+# "calendar/a4-landscape" = "CALENDAR-A4-L-UNDATED"
+# "photobook/a4-landscape/hardcover" = "..."
+
+[gelato]
+api_key = ""
+order_type = "draft"           # `fotopress order --live` sends "order"; everything else stays a draft
+vat_percent = 0                # Gelato quotes carry no VAT; set e.g. 19 so quotes compare fairly with Prodigi/Lulu
+[gelato.skus]
+# "photobook/a4-landscape/hardcover" = "<productUid>"
+
+[lulu]
+client_key = ""
+client_secret = ""
+sandbox = true
+shipping_level = "MAIL"
+[lulu.pod_packages]
+# "photobook/a4-portrait/softcover" = "0827X1169FCSTDPB080CW444GXX"
+
+# Print files must be reachable by the provider: any S3-compatible bucket.
+[uploader]
+endpoint = ""                  # R2: https://<account>.r2.cloudflarestorage.com ; MinIO: http://localhost:9000
+region = "auto"                # R2 uses "auto"; AWS uses e.g. "eu-central-1"
+bucket = ""
+access_key = ""
+secret_key = ""
+path_style = true
+# public_base_url = "https://files.example.com"   # skip presigned URLs
+presign_ttl = 86400
+
+[recipient]                    # default shipping address for `fotopress order`
+name = ""
+street1 = ""
+city = ""
+postcode = ""
+country = "DE"
+email = ""
+phone = ""
+
+[localprint]
+printer = ""                   # default CUPS queue
+# borderless_suffix = ".Borderless"
+[localprint.mediatype]         # CUPS MediaType values of your printer driver (lpoptions -p <printer> -l)
+# glossy = "Glossy"
+# baryta = "FineArt"
+
+[fx]                           # EUR per unit, used only when a provider quotes in another currency
+# USD = 0.92
+# GBP = 1.17

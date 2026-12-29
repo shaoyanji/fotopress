@@ -48,6 +48,10 @@ type Doc struct {
 	// down to TargetDPI instead of being embedded untouched.
 	MaxDPI, TargetDPI float64
 
+	// NoOutputIntent omits the sRGB output intent and its ICC profile, as a
+	// fallback for printers that reject it.
+	NoOutputIntent bool
+
 	warnings []string
 }
 
@@ -165,9 +169,12 @@ func (d *Doc) Finish() (size int64, md5hex string, err error) {
 			return 0, "", err
 		}
 	}
-	iccRef := d.alloc()
-	if err := d.stream(iccRef, "/N 3 /Alternate /DeviceRGB", SRGBProfile(), true); err != nil {
-		return 0, "", err
+	iccRef := 0
+	if !d.NoOutputIntent {
+		iccRef = d.alloc()
+		if err := d.stream(iccRef, "/N 3 /Alternate /DeviceRGB", SRGBProfile(), true); err != nil {
+			return 0, "", err
+		}
 	}
 	infoRef := d.alloc()
 	info := "<< /Producer " + textString(d.info.Producer)
@@ -189,8 +196,11 @@ func (d *Doc) Finish() (size int64, md5hex string, err error) {
 	if err := d.object(pagesObj, fmt.Sprintf("<< /Type /Pages /Count %d /Kids [%s] >>", len(d.pages), kids.String())); err != nil {
 		return 0, "", err
 	}
-	cat := fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFX "+
-		"/OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile %d 0 R >> ] >>", pagesObj, iccRef)
+	cat := fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R >>", pagesObj)
+	if !d.NoOutputIntent {
+		cat = fmt.Sprintf("<< /Type /Catalog /Pages %d 0 R /OutputIntents [ << /Type /OutputIntent /S /GTS_PDFX "+
+			"/OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile %d 0 R >> ] >>", pagesObj, iccRef)
+	}
 	if err := d.object(catalogObj, cat); err != nil {
 		return 0, "", err
 	}
