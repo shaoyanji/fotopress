@@ -88,6 +88,15 @@ func (o *BookOptions) contentArea(pi int, caption bool) Rect {
 	return a
 }
 
+// PageArea returns the usable photo area of page index pi (0-based) for the
+// options, after applying defaults. Invalid options yield an empty Rect.
+func (o BookOptions) PageArea(pi int) Rect {
+	if err := o.defaults(); err != nil {
+		return Rect{}
+	}
+	return o.contentArea(pi, false)
+}
+
 // AutoBook lays photos out chronologically into single pages. Pages[0] is a
 // right-hand page, so spreads are (1,2), (3,4), ... in zero-based indices.
 // Panoramas get a double-page spread (the picture is split across two

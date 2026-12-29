@@ -2,9 +2,9 @@
 
 Native, bloat-free photobook and calendar builder with print-API order routing.
 
-Status: Phases 1-3 (headless engines and CLI) are in progress; the Gio UI follows in Phase 4.
+Status: Phases 1-4 are implemented: headless engines, print-provider adapters and CLI, and the native Gio editor.
 
-Phase 2 adds layout, a pure-Go PDF writer and PDF export. Phase 3 adds local printing, the print-provider adapters, the cheapest-price router and the CLI.
+Phase 2 adds layout, a pure-Go PDF writer and PDF export. Phase 3 adds local printing, the print-provider adapters, the cheapest-price router and the CLI. Phase 4 adds the native editor.
 
 | Package | Purpose |
 | --- | --- |
@@ -39,3 +39,17 @@ Copy `config.example.toml` to `~/.config/fotopress/config.toml` (mode 0600) for 
 Prices are never hard-coded: every figure comes from a live provider quote.
 
 `--no-output-intent` omits the sRGB output intent if a printer rejects it. `order` refuses live orders when preflight reports errors, and always asks for the confirmation fingerprint, which covers provider, SKU, price, address and the SHA-256 of every print file.
+
+## Editor (GUI)
+
+`internal/editor` is the headless editing engine (selection, drag/snap, pan/zoom, tray, eyedropper, spreads, quote/order state). `internal/ui` and `cmd/fotopress-gui` draw it with [Gio](https://gioui.org) and only build with `-tags gui`; no headless package imports Gio (enforced by a test).
+
+```sh
+go run -tags gui ./cmd/fotopress-gui ./photos          # new photobook from a folder
+go run -tags gui ./cmd/fotopress-gui --type calendar ./photos
+go run -tags gui ./cmd/fotopress-gui book.fpress.json
+```
+
+Linux needs Gio's headers (`pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libegl1-mesa-dev libgles2-mesa-dev libx11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libffi-dev`), or use `nix develop`. Keys: `Ctrl+Z` / `Ctrl+Shift+Z` undo/redo, `Ctrl+S` save, `I` eyedropper, `F11`/`Space` fullscreen preview, arrows navigate, `Del` removes the selected frame. Canvas: drag moves a frame (snapping; hold `Alt` to disable), dropping a photo frame onto another swaps them, `Shift`+drag pans the photo inside its frame, the wheel zooms it.
+
+Headless checks of the GUI code without graphics headers: `go test -race -tags gui ./internal/ui/...` and `GOOS=windows CGO_ENABLED=0 go vet -tags gui ./...`.

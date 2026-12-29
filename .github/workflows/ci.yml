@@ -16,3 +16,34 @@ jobs:
       - run: go test -race -count=1 ./...
       - name: Pure-Go tests (no cgo)
         run: CGO_ENABLED=0 go test -count=1 ./...
+      - name: Headless CLI builds without graphics headers
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ./bin/fotopress ./cmd/fotopress
+
+  gui-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install Gio's Linux development headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libvulkan-dev libegl1-mesa-dev libgles2-mesa-dev libx11-dev libx11-xcb-dev \
+            libxcursor-dev libxfixes-dev libffi-dev
+      - run: go vet -tags gui ./...
+      - name: Widget and input tests (no window needed)
+        run: go test -race -count=1 -tags gui ./internal/ui/...
+      - run: go build -tags gui -trimpath -ldflags="-s -w" -o ./bin/fotopress-gui ./cmd/fotopress-gui
+
+  gui-windows:
+    # Gio needs no cgo on Windows, so this checks the whole -tags gui tree without headers.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: GOOS=windows CGO_ENABLED=0 go vet -tags gui ./...
+      - run: GOOS=windows CGO_ENABLED=0 go build -tags gui -trimpath -ldflags="-s -w -H=windowsgui" -o ./bin/fotopress-gui.exe ./cmd/fotopress-gui

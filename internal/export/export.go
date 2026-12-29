@@ -268,15 +268,30 @@ func (r *renderer) items(pg *pdf.Page, items []project.Item) error {
 			if err := pg.Image(src, it.X, it.Y, it.W, it.H, pdf.Crop{X: c.X, Y: c.Y, W: c.W, H: c.H}, it.Opacity); err != nil {
 				return fmt.Errorf("item %d: %w", i, err)
 			}
+			drawBorder(pg, it)
 		case project.ItemText:
 			drawText(pg, it)
 		case project.ItemRect:
 			pg.FillRect(it.X, it.Y, it.W, it.H, pdf.ParseColor(it.Color, pdf.Black), it.Opacity)
+			drawBorder(pg, it)
 		default:
 			return fmt.Errorf("item %d: unknown kind %q", i, it.Kind)
 		}
 	}
 	return nil
+}
+
+// drawBorder paints a frame of it.BorderMM inside the item's rectangle.
+func drawBorder(pg *pdf.Page, it project.Item) {
+	b := it.BorderMM
+	if b <= 0 || b*2 >= it.W || b*2 >= it.H {
+		return
+	}
+	c := pdf.ParseColor(it.BorderColor, pdf.White)
+	pg.FillRect(it.X, it.Y, it.W, b, c, 0)
+	pg.FillRect(it.X, it.Y+it.H-b, it.W, b, c, 0)
+	pg.FillRect(it.X, it.Y+b, b, it.H-2*b, c, 0)
+	pg.FillRect(it.X+it.W-b, it.Y+b, b, it.H-2*b, c, 0)
 }
 
 // ascentFactor places the baseline of top-aligned text: baseline = Y + 0.8 em.

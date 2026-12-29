@@ -504,3 +504,28 @@ func TestFourEdgeBleedInteriorAndBleedOverride(t *testing.T) {
 		t.Errorf("four-edge should extend the binding edge: x %v->%v w %v->%v", x3, x4, w3, w4)
 	}
 }
+
+func TestItemBorderIsDrawn(t *testing.T) {
+	data := fixtureJPEG(t, 3, 360, 240, 1, time.Now())
+	p, opt := memProject(t, "a4-landscape", 2, data)
+	p.Pages[0].Items[0].BorderMM, p.Pages[0].Items[0].BorderColor = 2, "#ff0000"
+	count := func(page int) int {
+		var buf bytes.Buffer
+		if _, err := Render(p, RoleInterior, &buf, opt); err != nil {
+			t.Fatal(err)
+		}
+		doc := pdftest.Parse(t, buf.Bytes())
+		return strings.Count(doc.Content(t, doc.Pages()[page]), "1 0 0 rg")
+	}
+	if n := count(0); n != 4 {
+		t.Errorf("border rectangles on bordered page: %d want 4", n)
+	}
+	if n := count(1); n != 0 {
+		t.Errorf("unbordered page has %d red fills", n)
+	}
+	// Absurd widths are ignored instead of covering the photo.
+	p.Pages[0].Items[0].BorderMM = 60
+	if n := count(0); n != 0 {
+		t.Errorf("oversized border drawn: %d", n)
+	}
+}

@@ -255,3 +255,28 @@ func IngestFile(path string, onImage func(*Photo, image.Image)) (*Photo, error) 
 func EncodeJPEG(w io.Writer, img image.Image) error {
 	return jpeg.Encode(w, img, &jpeg.Options{Quality: 90})
 }
+
+// LoadOriented decodes an image, applies its EXIF orientation and scales it
+// down so the longer edge is at most maxDim. It returns the oriented image
+// together with the full-resolution display size.
+func LoadOriented(path string, maxDim int) (img image.Image, fullW, fullH int, err error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	o := 1
+	if ex, err := ParseEXIF(bytesReader(data)); err == nil {
+		o = ex.Orientation
+	}
+	src, _, err := image.Decode(bytesReader(data))
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("decode %s: %w", path, err)
+	}
+	b := src.Bounds()
+	fullW, fullH = b.Dx(), b.Dy()
+	if o >= 5 {
+		fullW, fullH = fullH, fullW
+	}
+	small := imgutil.ApplyOrientation(imgutil.Resize(src, maxDim), o)
+	return small, fullW, fullH, nil
+}
