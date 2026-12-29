@@ -2,19 +2,15 @@ package cli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/shaoyanji/fotopress/internal/checkout"
 	"github.com/shaoyanji/fotopress/internal/config"
-	"github.com/shaoyanji/fotopress/internal/export"
 	"github.com/shaoyanji/fotopress/internal/printapi"
-	"github.com/shaoyanji/fotopress/internal/printapi/providers"
 	"github.com/shaoyanji/fotopress/internal/project"
 )
 
@@ -43,19 +39,14 @@ func cmdQuote(ctx context.Context, args []string, env *Env) error {
 	if err != nil {
 		return err
 	}
-	provs, err := providers.Build(cfg, providers.Quote, httpClient(env))
-	if err != nil {
-		return err
-	}
-	if len(provs) == 0 {
-		return errors.New(providers.NoneConfigured)
-	}
 	ship := printapi.PlaceholderAddress(*country)
 	if r := cfg.Recipient; r.Country != "" && strings.EqualFold(r.Country, *country) && r.Postcode != "" {
 		ship = recipientAddress(cfg)
 	}
-	cmp := printapi.QuoteRouter{Providers: provs, FX: cfg.FX, Timeout: *timeout}.Compare(ctx,
-		printapi.QuoteRequest{Spec: spec, Quantity: *qty, Ship: ship, Currency: "EUR"})
+	cmp, err := checkout.Quote(ctx, cfg, httpClient(env), spec, *qty, ship, *timeout)
+	if err != nil {
+		return err
+	}
 	fmt.Fprintf(env.Stdout, "product   %s, %d pages, to %s\n", spec.Key(), spec.Pages, strings.ToUpper(*country))
 	printComparison(env, cmp)
 	if len(cmp.Ranked) == 0 {
@@ -172,112 +163,49 @@ func cmdOrder(ctx context.Context, args []string, env *Env) error {
 			*dst = v
 		}
 	}
-	if ship.Country == "" || ship.Name == "" || ship.Street1 == "" || ship.City == "" || ship.Postcode == "" {
+	if checkout.ValidateShip(ship) != nil {
 		return usageErr("recipient incomplete: set [recipient] in the config or pass --name --street1 --city --postcode --country")
 	}
 
-	// Preflight gate.
-	rep := project.Preflight(p)
-	printPreflight(env, rep)
-	if *live && rep.Errors > 0 {
-		return &exitError{ExitPreflight, fmt.Sprintf("refusing a live order: preflight reports %d error(s)", rep.Errors)}
+	pl, err := checkout.BuildPlan(ctx, p, checkout.Options{Config: cfg, HTTP: httpClient(env), Live: *live, Provider: *provName,
+		Quantity: *qty, Ship: ship, OutDir: *outDir, NoOutputIntent: *noOI})
+	if pl != nil {
+		printPreflight(env, pl.Preflight)
+		if len(pl.Comparison.Ranked) > 0 || len(pl.Comparison.Errors) > 0 {
+			printComparison(env, pl.Comparison)
+		}
+		if pl.Cover != nil {
+			fmt.Fprintf(env.Stdout, "cover     %s reports %.2f x %.2f mm, spine %.2f mm\n", pl.Provider.Name(), pl.Cover.TotalW, pl.Cover.TotalH, pl.Cover.SpineMM)
+		}
 	}
-
-	mode := providers.OrderSandbox
-	if *live {
-		mode = providers.OrderLive
-	}
-	provs, err := providers.Build(cfg, mode, httpClient(env))
-	if err != nil {
+	switch {
+	case errors.Is(err, checkout.ErrPreflight):
+		return &exitError{ExitPreflight, "refusing a live order: " + err.Error()}
+	case errors.Is(err, checkout.ErrNoQuote):
+		return &exitError{ExitError, err.Error()}
+	case errors.Is(err, checkout.ErrNoProvider):
 		return err
-	}
-	if len(provs) == 0 {
-		return errors.New(providers.NoneConfigured)
-	}
-	if *provName != "auto" {
-		var one []printapi.PrintProvider
-		for _, pr := range provs {
-			if pr.Name() == *provName {
-				one = append(one, pr)
-			}
-		}
-		if len(one) == 0 {
-			return usageErr("provider %q is not configured", *provName)
-		}
-		provs = one
-	}
-
-	spec := printapi.SpecFromProject(p)
-	cmp := printapi.QuoteRouter{Providers: provs, FX: cfg.FX}.Compare(ctx, printapi.QuoteRequest{Spec: spec, Quantity: *qty, Ship: ship, Currency: "EUR"})
-	printComparison(env, cmp)
-	winner, ok := cmp.Cheapest()
-	if !ok {
-		return &exitError{ExitError, "no provider can quote this project"}
-	}
-	var prov printapi.PrintProvider
-	for _, pr := range provs {
-		if pr.Name() == winner.Provider {
-			prov = pr
-		}
-	}
-
-	// Build the provider-specific print files.
-	dir := *outDir
-	if dir == "" {
-		if dir, err = os.MkdirTemp("", "fotopress-order-*"); err != nil {
-			return err
-		}
-	} else if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	as := prov.AssetSpec(spec)
-	opt := export.Options{Mode: as.Mode, BleedMode: as.BleedMode, BleedMM: as.BleedMM, NoOutputIntent: *noOI}
-	if cd, ok := prov.(printapi.CoverDimensioner); ok && p.Type == project.Photobook {
-		dims, err := cd.CoverDimensions(ctx, spec)
-		if err != nil {
-			return fmt.Errorf("%s did not return cover dimensions (needed for an exact spine): %w", prov.Name(), err)
-		}
-		opt.Cover = &dims
-		fmt.Fprintf(env.Stdout, "cover     %s reports %.2f x %.2f mm, spine %.2f mm\n", prov.Name(), dims.TotalW, dims.TotalH, dims.SpineMM)
-	}
-	res, err := export.Export(p, dir, "order-"+prov.Name(), opt)
-	if err != nil {
+	case err != nil && strings.Contains(err.Error(), "is not configured") && *provName != "auto":
+		return usageErr("provider %q is not configured", *provName)
+	case err != nil:
 		return err
 	}
 
-	fp := fingerprint(winner, ship, res.Files)
-	label := "SANDBOX / DRAFT (nothing is produced or charged)"
-	if *live {
-		label = "LIVE - THIS WILL BE PRODUCED AND CHARGED"
-	}
-	fmt.Fprintf(env.Stdout, "\norder     %s\n", label)
-	fmt.Fprintf(env.Stdout, "provider  %s\nsku       %s\nprice     %s %s  (print %s + shipping %s + tax %s) = %s EUR\n",
-		winner.Provider, winner.SKU, winner.Landed(), winner.Currency, winner.Items, winner.Shipping, winner.Tax, winner.EUR)
-	fmt.Fprintf(env.Stdout, "ship to   %s, %s, %s %s, %s\n", ship.Name, ship.Street1, ship.Postcode, ship.City, strings.ToUpper(ship.Country))
-	for _, f := range res.Files {
-		fmt.Fprintf(env.Stdout, "file      %-8s %s\n          sha256 %s\n", f.Role, f.Path, f.SHA256)
-	}
-	fmt.Fprintf(env.Stdout, "fingerprint %s\n", fp)
-
-	if *live && !strings.EqualFold(strings.TrimSpace(*confirm), fp) {
-		return &exitError{ExitNeedsOK, "live order not placed. To confirm exactly this provider, SKU, price, address and files, re-run with:\n  --live --confirm-sha256 " + fp}
+	fmt.Fprintf(env.Stdout, "\norder     %s\n%s", pl.Mode(), pl.Summary())
+	if *live && !strings.EqualFold(strings.TrimSpace(*confirm), pl.Fingerprint) {
+		return &exitError{ExitNeedsOK, "live order not placed. To confirm exactly this provider, SKU, price, address and files, re-run with:\n  --live --confirm-sha256 " + pl.Fingerprint}
 	}
 	if *dryRun {
 		fmt.Fprintln(env.Stdout, "dry run   nothing uploaded or submitted")
 		return nil
 	}
-
 	var up printapi.AssetUploader = &printapi.S3Uploader{Cfg: cfg.Uploader, HTTP: env.HTTP}
 	if env.Uploader != nil {
 		up = env.Uploader
 	}
-	assets, err := printapi.UploadAssets(ctx, up, "orders", res.Files)
+	rc, err := pl.Submit(ctx, *confirm, up)
 	if err != nil {
-		return fmt.Errorf("uploading print files: %w", err)
-	}
-	rc, err := prov.SubmitOrder(ctx, printapi.OrderRequest{Spec: spec, Quantity: *qty, Ship: ship, Assets: assets, Reference: "fp-" + fp[:12]})
-	if err != nil {
-		return fmt.Errorf("order failed: %w", err)
+		return err
 	}
 	kind := "ORDER PLACED"
 	if rc.Draft {
@@ -285,19 +213,6 @@ func cmdOrder(ctx context.Context, args []string, env *Env) error {
 	}
 	fmt.Fprintf(env.Stdout, "%s: %s order %s (status %s)\n", kind, rc.Provider, rc.ID, rc.Status)
 	return nil
-}
-
-// fingerprint binds a confirmation to the exact provider, SKU, price,
-// address and print files.
-func fingerprint(q printapi.RankedQuote, ship printapi.Address, files []export.File) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "provider=%s\nsku=%s\nlanded=%s %s\neur=%s\n", q.Provider, q.SKU, q.Landed(), q.Currency, q.EUR)
-	fmt.Fprintf(&b, "ship=%s|%s|%s|%s|%s|%s\n", ship.Name, ship.Street1, ship.Street2, ship.Postcode, ship.City, strings.ToUpper(ship.Country))
-	for _, f := range files {
-		fmt.Fprintf(&b, "file=%s|%s|%d\n", f.Role, f.SHA256, f.Pages)
-	}
-	sum := sha256.Sum256([]byte(b.String()))
-	return hex.EncodeToString(sum[:])
 }
 
 // skuSection names the config table that maps products to SKUs.

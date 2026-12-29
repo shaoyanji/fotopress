@@ -141,6 +141,10 @@ type Item struct {
 	Shadow   bool    `json:"shadow,omitempty"`
 	Color    string  `json:"color,omitempty"`   // "#rrggbb"
 	Opacity  float64 `json:"opacity,omitempty"` // 0 means 1
+
+	// BorderMM draws a frame of this width inside a photo or rect item.
+	BorderMM    float64 `json:"borderMM,omitempty"`
+	BorderColor string  `json:"borderColor,omitempty"` // "#rrggbb", default white
 }
 
 // Page holds the items of one page (books) or one month sheet (calendars).

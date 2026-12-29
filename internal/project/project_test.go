@@ -494,3 +494,43 @@ func TestSaveResolvesRelativeWorkingDirectoryPaths(t *testing.T) {
 		t.Errorf("path after reload %q does not point at %q", got.Photos[0].Path, want)
 	}
 }
+
+func TestHistoryCoalescesKeyedEdits(t *testing.T) {
+	p := sampleBook(t)
+	h := NewHistory(p, 0)
+	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	set := func(n string) func(*Project) error { return func(p *Project) error { p.Name = n; return nil } }
+	_ = h.EditKeyed("zoom", "zoom:0:0", t0, time.Second, set("a"))
+	_ = h.EditKeyed("zoom", "zoom:0:0", t0.Add(500*time.Millisecond), time.Second, set("b"))
+	_ = h.EditKeyed("zoom", "zoom:0:0", t0.Add(900*time.Millisecond), time.Second, set("c")) // window slides with each edit
+	if len(h.undo) != 1 || h.Project().Name != "c" {
+		t.Fatalf("expected one coalesced step, have %d (%q)", len(h.undo), h.Project().Name)
+	}
+	// A different key, or a pause, starts a new step.
+	_ = h.EditKeyed("zoom", "zoom:0:1", t0.Add(time.Second), time.Second, set("d"))
+	_ = h.EditKeyed("zoom", "zoom:0:1", t0.Add(5*time.Second), time.Second, set("e"))
+	if len(h.undo) != 3 {
+		t.Fatalf("steps=%d want 3", len(h.undo))
+	}
+	// Undo reverts a whole coalesced gesture to the state before it began.
+	_, _ = h.Undo()
+	_, _ = h.Undo()
+	if h.Project().Name != "c" {
+		t.Errorf("after two undos %q", h.Project().Name)
+	}
+	_, _ = h.Undo()
+	if h.Project().Name != "Urlaub" {
+		t.Errorf("full undo %q", h.Project().Name)
+	}
+	// After undo the next keyed edit must not merge into an older step.
+	_ = h.EditKeyed("zoom", "zoom:0:0", t0, time.Hour, set("x"))
+	if len(h.undo) != 1 || !h.CanUndo() {
+		t.Error("post-undo edit must be a fresh step")
+	}
+	// Plain Edit never coalesces.
+	_ = h.Edit("a", set("y"))
+	_ = h.Edit("b", set("z"))
+	if len(h.undo) != 3 {
+		t.Errorf("plain edits merged: %d", len(h.undo))
+	}
+}
