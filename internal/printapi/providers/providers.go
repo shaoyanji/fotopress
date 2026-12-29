@@ -61,7 +61,7 @@ func Build(cfg *config.Config, mode Mode, hc *http.Client) ([]printapi.PrintProv
 	if cfg.Prodigi.APIKey != "" {
 		check("prodigi", cfg.Prodigi.Sandbox, cfg.Prodigi.BaseURL)
 		out = append(out, prodigi.New(prodigi.Config{APIKey: cfg.Prodigi.APIKey, BaseURL: cfg.Prodigi.BaseURL, Sandbox: cfg.Prodigi.Sandbox,
-			ShippingMethod: cfg.Prodigi.ShippingMethod, SKUs: cfg.Prodigi.SKUs, HTTP: hc}))
+			ShippingMethod: cfg.Prodigi.ShippingMethod, PageCountExcludesCover: cfg.Prodigi.PageCountExcludesCover, SKUs: cfg.Prodigi.SKUs, HTTP: hc}))
 	}
 	if cfg.Gelato.APIKey != "" {
 		ot := "draft"

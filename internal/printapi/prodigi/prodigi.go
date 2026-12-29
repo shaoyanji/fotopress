@@ -26,17 +26,17 @@ const (
 // TODO(verify-sku): confirm every entry against GET /v4.0/Products/{sku} or
 // the Prodigi catalogue; override them in config.toml under [prodigi.skus].
 var DefaultSKUs = map[string]string{
-	"calendar/a4-landscape": "CALENDAR-A4-L-UNDATED", // TODO(verify-sku)
-	"calendar/a5-landscape": "CALENDAR-A5-L-UNDATED", // TODO(verify-sku)
+	"calendar/a4-landscape": "CALENDAR-A4-L-UNDATED",
+	"calendar/a5-landscape": "CALENDAR-A5-L-UNDATED",
 	"calendar/a4-portrait":  "CALENDAR-A4-P-UNDATED", // TODO(verify-sku)
 	"calendar/a5-portrait":  "CALENDAR-A5-P-UNDATED", // TODO(verify-sku)
 
 	"photobook/a4-landscape/softcover": "BOOK-FE-A4-L-SOFT-G", // TODO(verify-sku)
-	"photobook/a4-landscape/hardcover": "BOOK-FE-A4-L-HARD-G", // TODO(verify-sku)
-	"photobook/a4-landscape/layflat":   "BOOK-A4-L-LAYFLAT-G", // TODO(verify-sku)
+	"photobook/a4-landscape/hardcover": "BOOK-FE-A4-L-HARD-G",
+	"photobook/a4-landscape/layflat":   "BOOK-FE-A4-L-LF-G",
 	"photobook/a4-portrait/softcover":  "BOOK-FE-A4-P-SOFT-G", // TODO(verify-sku)
-	"photobook/a4-portrait/hardcover":  "BOOK-FE-A4-P-HARD-G", // TODO(verify-sku)
-	"photobook/a4-portrait/layflat":    "BOOK-A4-P-LAYFLAT-G", // TODO(verify-sku)
+	"photobook/a4-portrait/hardcover":  "BOOK-FE-A4-P-HARD-G",
+	"photobook/a4-portrait/layflat":    "BOOK-FE-A4-P-LF-G",   // TODO(verify-sku)
 	"photobook/a5-portrait/softcover":  "BOOK-FE-A5-P-SOFT-G", // TODO(verify-sku)
 	"photobook/a5-portrait/hardcover":  "BOOK-FE-A5-P-HARD-G", // TODO(verify-sku)
 }
@@ -47,9 +47,12 @@ type Config struct {
 	BaseURL        string // overrides Sandbox
 	Sandbox        bool
 	ShippingMethod string // default "Budget"
-	SKUs           map[string]string
-	HTTP           *http.Client
-	Client         *printapi.Client // optional, for tests (retry delay)
+	// PageCountExcludesCover: when false (default) the pageCount of a combined
+	// photobook PDF is interior pages + 1 (the cover page is part of the file).
+	PageCountExcludesCover bool
+	SKUs                   map[string]string
+	HTTP                   *http.Client
+	Client                 *printapi.Client // optional, for tests (retry delay)
 }
 
 // Provider implements printapi.PrintProvider.
@@ -144,6 +147,11 @@ func (p *Provider) Quote(ctx context.Context, req printapi.QuoteRequest) (printa
 			"assets": []any{map[string]any{"printArea": "default"}},
 		}},
 	}
+	if req.Spec.Type == project.Photobook {
+		// Without pageCount Prodigi quotes the base-page minimum.
+		area := body["items"].([]any)[0].(map[string]any)["assets"].([]any)[0].(map[string]any)
+		area["pageCount"] = p.bookPageCount(req.Spec)
+	}
 	var resp quoteResp
 	if err := p.c.Do(ctx, http.MethodPost, p.base+"/Quotes", p.header(), body, &resp, true); err != nil {
 		return printapi.Quote{}, err
@@ -191,6 +199,14 @@ func (p *Provider) Quote(ctx context.Context, req printapi.QuoteRequest) (printa
 	return *best, nil
 }
 
+// bookPageCount is the page count of the combined PDF for a photobook spec.
+func (p *Provider) bookPageCount(spec printapi.ProductSpec) int {
+	if p.cfg.PageCountExcludesCover {
+		return spec.Pages
+	}
+	return spec.Pages + 1
+}
+
 func qty(n int) int {
 	if n < 1 {
 		return 1
@@ -226,9 +242,12 @@ func (p *Provider) SubmitOrder(ctx context.Context, req printapi.OrderRequest) (
 	}
 	asset := map[string]any{"printArea": "default", "url": a.URL, "md5Hash": a.MD5}
 	if req.Spec.Type == project.Photobook {
-		// Total page count of the book, including the cover page of a combined file.
-		// TODO(verify-sku): confirm whether pageCount counts the cover for your book SKUs.
-		asset["pageCount"] = req.Spec.Pages
+		// pageCount must equal the page count of the PDF sent on this print area.
+		if a.Pages > 0 {
+			asset["pageCount"] = a.Pages
+		} else {
+			asset["pageCount"] = p.bookPageCount(req.Spec)
+		}
 	}
 	if req.Ship.Name == "" || req.Ship.Street1 == "" || req.Ship.City == "" || req.Ship.Postcode == "" || req.Ship.Country == "" {
 		return printapi.OrderReceipt{}, errors.New("prodigi: shipping name, street, city, postcode and country are required")

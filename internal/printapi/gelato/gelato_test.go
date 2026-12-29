@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/shaoyanji/fotopress/internal/export"
+	"github.com/shaoyanji/fotopress/internal/layout"
 	"github.com/shaoyanji/fotopress/internal/printapi"
 	"github.com/shaoyanji/fotopress/internal/project"
 )
@@ -173,10 +175,14 @@ func TestStatusAndCancel(t *testing.T) {
 	}
 }
 
+// The nested bounding-box format Gelato actually returns.
+const realCoverResponse = `{"productUid":"x","pageCount":40,"measureUnit":"mm",
+ "wraparoundInsideSize":{"width":468.0,"height":325.0,"left":0,"top":0,"thickness":17},
+ "wraparoundEdgeSize":{"width":474.0,"height":331.0,"left":0,"top":0,"thickness":20},
+ "spineSize":{"width":6,"height":285.0,"left":231.0,"top":20}}`
+
 func TestCoverDimensionsUseProductsHost(t *testing.T) {
-	products, plog := server(t, func(r rec, w http.ResponseWriter) {
-		io.WriteString(w, `{"productUid":"x","pagesCount":40,"measureUnit":"mm","contentWidth":"620.5","contentHeight":"246","bleed":3,"spineWidth":12.4}`)
-	})
+	products, plog := server(t, func(r rec, w http.ResponseWriter) { io.WriteString(w, realCoverResponse) })
 	orders, olog := server(t, func(r rec, w http.ResponseWriter) { w.WriteHeader(500) })
 	d, err := newP(orders.URL, products.URL, "").CoverDimensions(context.Background(), book)
 	if err != nil {
@@ -184,20 +190,51 @@ func TestCoverDimensionsUseProductsHost(t *testing.T) {
 	}
 	r := (*plog)[0]
 	if r.method != "GET" || !strings.HasPrefix(r.path, "/v3/products/photobooks-hardcover") || !strings.HasSuffix(r.path, "/cover-dimensions") ||
-		!strings.Contains(r.rawQuery, "pagesCount=40") || !strings.Contains(r.rawQuery, "measureUnit=mm") || r.key != "gk" {
+		r.key != "gk" {
 		t.Errorf("request %+v", r)
+	}
+	q, _ := url.ParseQuery(r.rawQuery)
+	if q.Get("pageCount") != "40" || q.Get("measureUnit") != "mm" || q.Has("pagesCount") {
+		t.Errorf("query %v: the parameter is pageCount (singular)", q)
 	}
 	if len(*olog) != 0 {
 		t.Error("cover dimensions must not hit the orders host")
 	}
-	if d.TotalW != 626.5 || d.TotalH != 252 || d.SpineMM != 12.4 {
+	if d.TotalW != 468 || d.TotalH != 325 || d.SpineMM != 6 {
 		t.Errorf("%+v", d)
-	}
-	if _, err := ParseCoverDimensions(map[string]any{"spineWidth": 3.0}); err == nil {
-		t.Error("incomplete response accepted")
 	}
 	if _, err := newP(orders.URL, products.URL, "").CoverDimensions(context.Background(), printapi.ProductSpec{Type: project.Calendar, Format: "zz"}); err == nil {
 		t.Error("unsupported spec accepted")
+	}
+}
+
+func TestParseCoverDimensionsFormats(t *testing.T) {
+	parse := func(js string) (layout.CoverDimensions, error) {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(js), &m); err != nil {
+			t.Fatal(err)
+		}
+		return ParseCoverDimensions(m)
+	}
+	if d, err := parse(realCoverResponse); err != nil || d.TotalW != 468 || d.TotalH != 325 || d.SpineMM != 6 {
+		t.Errorf("nested: %+v %v", d, err)
+	}
+	// Edge size is used when the inside size is missing; numbers may be strings.
+	if d, err := parse(`{"wraparoundEdgeSize":{"width":"474","height":"331"},"spineSize":{"width":"6"}}`); err != nil || d.TotalW != 474 || d.SpineMM != 6 {
+		t.Errorf("edge fallback: %+v %v", d, err)
+	}
+	// Flat fields remain a fallback.
+	if d, err := parse(`{"contentWidth":"620.5","contentHeight":"246","bleed":3,"spineWidth":12.4}`); err != nil || d.TotalW != 626.5 || d.TotalH != 252 || d.SpineMM != 12.4 {
+		t.Errorf("flat: %+v %v", d, err)
+	}
+	// Nested wins over flat when both are present.
+	if d, _ := parse(`{"wraparoundInsideSize":{"width":468,"height":325},"spineSize":{"width":6},"contentWidth":1,"contentHeight":1,"spineWidth":1}`); d.TotalW != 468 {
+		t.Errorf("nested must win: %+v", d)
+	}
+	for _, bad := range []string{`{}`, `{"spineWidth":3}`, `{"wraparoundInsideSize":{"width":468,"height":325}}`, `{"wraparoundInsideSize":{"width":0,"height":325},"spineSize":{"width":6}}`, `{"wraparoundInsideSize":{"width":468,"height":325},"spineSize":{"width":-1}}`} {
+		if _, err := parse(bad); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }
 

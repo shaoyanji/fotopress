@@ -8,6 +8,7 @@
 api_key = ""
 sandbox = true                 # false only together with `fotopress order --live`
 shipping_method = "Budget"
+# page_count_excludes_cover = false   # photobook pageCount = interior pages + 1 cover page
 # Override or add SKUs. Keys are "<type>/<format>[/<binding>]".
 [prodigi.skus]
 # "calendar/a4-landscape" = "CALENDAR-A4-L-UNDATED"

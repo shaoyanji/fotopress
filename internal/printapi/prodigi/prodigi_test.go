@@ -97,6 +97,67 @@ func TestQuote(t *testing.T) {
 	}
 }
 
+func TestPhotobookPageCountInQuoteAndOrder(t *testing.T) {
+	srv, log := server(t, func(r rec, w http.ResponseWriter) {
+		if r.path == "/Quotes" {
+			io.WriteString(w, prodigiQuote)
+			return
+		}
+		io.WriteString(w, `{"outcome":"Created","order":{"id":"o","status":{"stage":"InProgress"}}}`)
+	})
+	pageCount := func(r rec) any {
+		return r.body["items"].([]any)[0].(map[string]any)["assets"].([]any)[0].(map[string]any)["pageCount"]
+	}
+	p := newP(srv.URL)
+	if _, err := p.Quote(context.Background(), printapi.QuoteRequest{Spec: book, Ship: ship}); err != nil {
+		t.Fatal(err)
+	}
+	if got := pageCount((*log)[0]); got != float64(41) { // 40 interior + cover page
+		t.Errorf("quote pageCount %v want 41", got)
+	}
+	// Calendars never send one.
+	_, _ = p.Quote(context.Background(), printapi.QuoteRequest{Spec: cal, Ship: ship})
+	if got := pageCount((*log)[1]); got != nil {
+		t.Errorf("calendar quote pageCount %v", got)
+	}
+	// Configured to count interior pages only.
+	p2 := New(Config{APIKey: "k", BaseURL: srv.URL, PageCountExcludesCover: true, Client: &printapi.Client{Backoff: time.Nanosecond}})
+	_, _ = p2.Quote(context.Background(), printapi.QuoteRequest{Spec: book, Ship: ship})
+	if got := pageCount((*log)[2]); got != float64(40) {
+		t.Errorf("configured quote pageCount %v want 40", got)
+	}
+	// Order: the asset's own page count wins, then the spec fallback.
+	md5 := strings.Repeat("a", 32)
+	req := printapi.OrderRequest{Spec: book, Ship: ship, Reference: "r", Assets: []printapi.Asset{{URL: "https://x/b.pdf", MD5: md5, Pages: 57}}}
+	_, _ = p.SubmitOrder(context.Background(), req)
+	if got := pageCount((*log)[3]); got != float64(57) {
+		t.Errorf("order pageCount %v want 57", got)
+	}
+	req.Assets[0].Pages = 0
+	_, _ = p.SubmitOrder(context.Background(), req)
+	if got := pageCount((*log)[4]); got != float64(41) {
+		t.Errorf("fallback pageCount %v want 41", got)
+	}
+}
+
+func TestConfirmedSKUs(t *testing.T) {
+	p := New(Config{})
+	for key, want := range map[printapi.ProductSpec]string{
+		{Type: project.Calendar, Format: "a4-landscape"}:                              "CALENDAR-A4-L-UNDATED",
+		{Type: project.Calendar, Format: "a5-landscape"}:                              "CALENDAR-A5-L-UNDATED",
+		{Type: project.Photobook, Format: "a4-landscape", Binding: project.Hardcover}: "BOOK-FE-A4-L-HARD-G",
+		{Type: project.Photobook, Format: "a4-portrait", Binding: project.Hardcover}:  "BOOK-FE-A4-P-HARD-G",
+		{Type: project.Photobook, Format: "a4-landscape", Binding: project.Layflat}:   "BOOK-FE-A4-L-LF-G",
+		{Type: project.Photobook, Format: "a4-portrait", Binding: project.Layflat}:    "BOOK-FE-A4-P-LF-G",
+	} {
+		if got, ok := p.Supports(key); !ok || got != want {
+			t.Errorf("%s: got %q want %q", key.Key(), got, want)
+		}
+	}
+}
+
+const prodigiQuote = `{"outcome":"Created","quotes":[{"shipmentMethod":"Budget","costSummary":{"items":{"amount":"8.50","currency":"EUR"},"shipping":{"amount":"3.45","currency":"EUR"}}}]}`
+
 func TestQuoteDerivesTaxFromTotal(t *testing.T) {
 	srv, _ := server(t, func(r rec, w http.ResponseWriter) {
 		io.WriteString(w, `{"outcome":"Created","quotes":[{"shipmentMethod":"Budget","costSummary":{"items":{"amount":10,"currency":"GBP"},"shipping":{"amount":"2.00","currency":"GBP"},"totalCost":{"amount":"14.40","currency":"GBP"}}}]}`)
@@ -146,7 +207,7 @@ func TestSubmitOrderMapsAssetsAndPageCount(t *testing.T) {
 	rcp := r.body["recipient"].(map[string]any)
 	addr := rcp["address"].(map[string]any)
 	if r.path != "/Orders" || r.body["idempotencyKey"] != "fp-001" || item["sku"] != "BOOK-FE-A4-L-HARD-G" || item["sizing"] != "fillPrintArea" ||
-		asset["url"] != "https://files.example/book.pdf" || asset["md5Hash"] != md5 || asset["pageCount"] != float64(40) || asset["printArea"] != "default" ||
+		asset["url"] != "https://files.example/book.pdf" || asset["md5Hash"] != md5 || asset["pageCount"] != float64(41) || asset["printArea"] != "default" ||
 		rcp["name"] != "Erika Mustermann" || addr["countryCode"] != "DE" || addr["postalOrZipCode"] != "80331" || addr["townOrCity"] != "München" || addr["line1"] != "Musterstr. 1" {
 		t.Errorf("order body: %+v", r.body)
 	}

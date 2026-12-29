@@ -23,7 +23,10 @@ type Prodigi struct {
 	BaseURL        string // overrides the sandbox/live choice (tests, proxies)
 	Sandbox        bool   // default true
 	ShippingMethod string // default "Budget"
-	SKUs           map[string]string
+	// PageCountExcludesCover makes photobook pageCount the interior pages
+	// only; by default the combined PDF's cover page is counted too.
+	PageCountExcludesCover bool
+	SKUs                   map[string]string
 }
 
 // Gelato settings.
@@ -283,11 +286,12 @@ func (c *Config) apply(tree map[string]any) error {
 	if err != nil {
 		return err
 	}
-	collect(check("prodigi", t, "api_key", "base_url", "sandbox", "shipping_method", "skus"))
+	collect(check("prodigi", t, "api_key", "base_url", "sandbox", "shipping_method", "page_count_excludes_cover", "skus"))
 	collect(t.str("api_key", &c.Prodigi.APIKey))
 	collect(t.str("base_url", &c.Prodigi.BaseURL))
 	collect(t.boolean("sandbox", &c.Prodigi.Sandbox))
 	collect(t.str("shipping_method", &c.Prodigi.ShippingMethod))
+	collect(t.boolean("page_count_excludes_cover", &c.Prodigi.PageCountExcludesCover))
 	collect(t.strMap("skus", c.Prodigi.SKUs))
 
 	if t, err = sub(root, "gelato"); err != nil {

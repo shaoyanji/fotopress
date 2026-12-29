@@ -294,14 +294,14 @@ func (p *Provider) CancelOrder(ctx context.Context, id string) error {
 }
 
 // CoverDimensions implements printapi.CoverDimensioner using
-// GET /v3/products/{productUid}/cover-dimensions?pagesCount=N. The response
-// is read leniently: spine width, content size and bleed, in millimetres.
+// GET /v3/products/{productUid}/cover-dimensions?pageCount=N&measureUnit=mm. See
+// ParseCoverDimensions for the response format.
 func (p *Provider) CoverDimensions(ctx context.Context, spec printapi.ProductSpec) (layout.CoverDimensions, error) {
 	sku, ok := p.Supports(spec)
 	if !ok {
 		return layout.CoverDimensions{}, printapi.ErrUnsupported
 	}
-	u := p.products + "/v3/products/" + url.PathEscape(sku) + "/cover-dimensions?pagesCount=" + strconv.Itoa(spec.Pages) + "&measureUnit=mm"
+	u := p.products + "/v3/products/" + url.PathEscape(sku) + "/cover-dimensions?pageCount=" + strconv.Itoa(spec.Pages) + "&measureUnit=mm"
 	var m map[string]any
 	if err := p.c.Do(ctx, http.MethodGet, u, p.header(), nil, &m, true); err != nil {
 		return layout.CoverDimensions{}, err
@@ -310,28 +310,59 @@ func (p *Provider) CoverDimensions(ctx context.Context, spec printapi.ProductSpe
 }
 
 // ParseCoverDimensions converts a cover-dimensions response (mm) into
-// layout.CoverDimensions: total = contentWidth/Height + 2 * bleed.
-// TODO(verify-sku): confirm the field names against a live response.
+// layout.CoverDimensions. Gelato returns nested bounding boxes:
+//
+//	{"wraparoundInsideSize": {"width": 468, "height": 325, "thickness": 17, ...},
+//	 "spineSize": {"width": 6, "height": 285, ...}}
+//
+// The total size is wraparoundInsideSize (falling back to wraparoundEdgeSize)
+// and the spine is spineSize.width. Flat fields (contentWidth/contentHeight/
+// bleed/spineWidth) are accepted as a fallback.
+// TODO(verify-sku): confirm whether wraparoundInsideSize already includes bleed.
 func ParseCoverDimensions(m map[string]any) (layout.CoverDimensions, error) {
-	num := func(keys ...string) (float64, bool) {
+	toF := func(v any) (float64, bool) {
+		switch x := v.(type) {
+		case float64:
+			return x, true
+		case string:
+			f, err := strconv.ParseFloat(x, 64)
+			return f, err == nil
+		}
+		return 0, false
+	}
+	nested := func(box, field string) (float64, bool) {
+		b, ok := m[box].(map[string]any)
+		if !ok {
+			return 0, false
+		}
+		return toF(b[field])
+	}
+	valid := func(w, h, spine float64) bool { return w > 0 && h > 0 && spine >= 0 && !math.IsNaN(spine) }
+
+	spine, okS := nested("spineSize", "width")
+	for _, box := range []string{"wraparoundInsideSize", "wraparoundEdgeSize"} {
+		w, okW := nested(box, "width")
+		h, okH := nested(box, "height")
+		if okW && okH && okS && valid(w, h, spine) {
+			return layout.CoverDimensions{TotalW: w, TotalH: h, SpineMM: spine}, nil
+		}
+	}
+
+	// Flat fallback.
+	flat := func(keys ...string) (float64, bool) {
 		for _, k := range keys {
-			switch v := m[k].(type) {
-			case float64:
-				return v, true
-			case string:
-				if f, err := strconv.ParseFloat(v, 64); err == nil {
-					return f, true
-				}
+			if f, ok := toF(m[k]); ok {
+				return f, true
 			}
 		}
 		return 0, false
 	}
-	w, okW := num("contentWidth", "width")
-	h, okH := num("contentHeight", "height")
-	spine, okS := num("spineWidth", "spine")
-	bleed, _ := num("bleed")
-	if !okW || !okH || !okS || w <= 0 || h <= 0 || math.IsNaN(spine) || spine < 0 {
-		return layout.CoverDimensions{}, fmt.Errorf("gelato: unusable cover-dimensions response: %v", m)
+	w, okW := flat("contentWidth", "width")
+	h, okH := flat("contentHeight", "height")
+	spine, okS = flat("spineWidth", "spine")
+	bleed, _ := flat("bleed")
+	if okW && okH && okS && valid(w, h, spine) {
+		return layout.CoverDimensions{TotalW: w + 2*bleed, TotalH: h + 2*bleed, SpineMM: spine}, nil
 	}
-	return layout.CoverDimensions{TotalW: w + 2*bleed, TotalH: h + 2*bleed, SpineMM: spine}, nil
+	return layout.CoverDimensions{}, fmt.Errorf("gelato: unusable cover-dimensions response: %v", m)
 }
