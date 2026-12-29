@@ -53,6 +53,16 @@ type Options struct {
 	Load func(ref project.PhotoRef) ([]byte, error)
 
 	MaxDPI, TargetDPI float64 // 0 = pdf defaults (450 / 300)
+
+	// Cover overrides the estimated cover size with provider-reported
+	// dimensions (spine, wrap and total size).
+	Cover *layout.CoverDimensions
+	// BleedMM overrides the project's bleed (e.g. 3.175 for Lulu).
+	BleedMM float64
+	// BleedMode selects three- or four-edge bleed for interior pages.
+	BleedMode pdf.BleedMode
+	// NoOutputIntent omits the sRGB output intent.
+	NoOutputIntent bool
 }
 
 // File describes one written PDF.
@@ -134,6 +144,9 @@ func writeFile(p *project.Project, r Role, path string, o Options) (File, error)
 }
 
 func spine(p *project.Project, o Options) float64 {
+	if o.Cover != nil {
+		return o.Cover.SpineMM
+	}
 	if o.SpineMM > 0 {
 		return o.SpineMM
 	}
@@ -160,6 +173,9 @@ func Render(p *project.Project, role Role, w io.Writer, o Options) (File, error)
 		return File{}, fmt.Errorf("export: role %q only applies to photobooks", role)
 	}
 	bleed := p.BleedMM
+	if o.BleedMM > 0 {
+		bleed = o.BleedMM
+	}
 	if bleed <= 0 {
 		bleed = project.DefaultBleedMM
 	}
@@ -171,6 +187,7 @@ func Render(p *project.Project, role Role, w io.Writer, o Options) (File, error)
 	if err != nil {
 		return File{}, err
 	}
+	doc.NoOutputIntent = o.NoOutputIntent
 	if o.MaxDPI > 0 {
 		doc.MaxDPI = o.MaxDPI
 	}
@@ -183,6 +200,12 @@ func Render(p *project.Project, role Role, w io.Writer, o Options) (File, error)
 	if p.Type == project.Photobook && (role == RoleCover || role == RoleCombined) {
 		sp := spine(p, o)
 		g := layout.NewCoverGeometry(size, sp, wrap(p, o), bleed)
+		if o.Cover != nil {
+			var err error
+			if g, err = layout.NewCoverGeometryFromDims(size, *o.Cover, bleed); err != nil {
+				return File{}, err
+			}
+		}
 		pg, err := doc.NewPage(pdf.PageSpec{TrimW: g.W, TrimH: g.H, Bleed: bleed, Marks: marksFor(o.Marks, p, nil)})
 		if err != nil {
 			return File{}, err
@@ -195,7 +218,7 @@ func Render(p *project.Project, role Role, w io.Writer, o Options) (File, error)
 	}
 	if role == RoleInterior || role == RoleCombined {
 		for i, page := range p.Pages {
-			pg, err := doc.NewPage(pdf.PageSpec{TrimW: size.W, TrimH: size.H, Bleed: bleed, Marks: marksFor(o.Marks, p, &i)})
+			pg, err := doc.NewPage(pdf.PageSpec{TrimW: size.W, TrimH: size.H, Bleed: bleed, BleedMode: o.BleedMode, Marks: marksFor(o.Marks, p, &i)})
 			if err != nil {
 				return File{}, err
 			}

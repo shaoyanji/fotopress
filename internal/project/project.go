@@ -28,6 +28,18 @@ type Type string
 const (
 	Photobook Type = "photobook"
 	Calendar  Type = "calendar"
+	// Prints is a set of single-sheet photo prints (local photo paper); it has
+	// no page-parity or binding rules.
+	Prints Type = "prints"
+)
+
+// CustomFormat is the Format value that selects Project.CustomSize.
+const CustomFormat = "custom"
+
+// BleedMode names how interior pages receive bleed.
+const (
+	BleedThreeEdge = "three-edge" // binding edge stays flush with the trim (default)
+	BleedFourEdge  = "four-edge"  // all four edges carry bleed (e.g. Lulu)
 )
 
 // Binding for photobooks.
@@ -167,10 +179,14 @@ type Project struct {
 	Created  time.Time `json:"created"`
 	Modified time.Time `json:"modified"`
 
-	Format   string  `json:"format"`
-	Binding  Binding `json:"binding,omitempty"`
-	PaperGSM int     `json:"paperGsm,omitempty"`
-	BleedMM  float64 `json:"bleedMM"`
+	Format string `json:"format"`
+	// CustomSize is the trim size when Format is "custom".
+	CustomSize *Size `json:"customSize,omitempty"`
+	// BleedMode is "three-edge" (default) or "four-edge".
+	BleedMode string  `json:"bleedMode,omitempty"`
+	Binding   Binding `json:"binding,omitempty"`
+	PaperGSM  int     `json:"paperGsm,omitempty"`
+	BleedMM   float64 `json:"bleedMM"`
 	// SpineMM overrides the estimated spine width, e.g. with a value reported
 	// by the print provider. Zero means estimate from page count and paper.
 	SpineMM float64 `json:"spineMM,omitempty"`
@@ -183,10 +199,10 @@ type Project struct {
 
 // New returns an empty project with defaults for the given type.
 func New(t Type, name, format string) (*Project, error) {
-	if _, ok := Formats[format]; !ok {
+	if _, ok := Formats[format]; !ok && format != CustomFormat {
 		return nil, fmt.Errorf("project: unknown format %q", format)
 	}
-	if t != Photobook && t != Calendar {
+	if t != Photobook && t != Calendar && t != Prints {
 		return nil, fmt.Errorf("project: unknown type %q", t)
 	}
 	now := time.Now().UTC().Truncate(time.Second)
@@ -203,6 +219,12 @@ func New(t Type, name, format string) (*Project, error) {
 
 // TrimSize returns the trim size of the project's format.
 func (p *Project) TrimSize() (Size, error) {
+	if p.Format == CustomFormat {
+		if p.CustomSize == nil || p.CustomSize.W <= 0 || p.CustomSize.H <= 0 {
+			return Size{}, fmt.Errorf("project: custom format needs a positive customSize")
+		}
+		return *p.CustomSize, nil
+	}
 	s, ok := Formats[p.Format]
 	if !ok {
 		return Size{}, fmt.Errorf("project: unknown format %q", p.Format)
@@ -325,7 +347,13 @@ func Save(path string, p *Project) error {
 
 func relativize(dir, p string) string {
 	if !filepath.IsAbs(p) {
-		return filepath.ToSlash(p)
+		// A relative in-memory path is relative to the working directory, not
+		// to the project file: resolve it first.
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return filepath.ToSlash(p)
+		}
+		p = abs
 	}
 	rel, err := filepath.Rel(dir, p)
 	if err != nil || rel == ".." || len(rel) >= 3 && rel[:3] == ".."+string(filepath.Separator) {

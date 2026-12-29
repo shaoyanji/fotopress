@@ -12,6 +12,7 @@ import (
 	"image/png"
 	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -559,5 +560,123 @@ func TestColorsAndNumbers(t *testing.T) {
 	}
 	if textString("a(b)") != `(a\(b\))` || !strings.HasPrefix(textString("ä"), "<FEFF00E4") {
 		t.Error("textString")
+	}
+}
+
+func TestFourEdgeBleedExtendsFlushEdges(t *testing.T) {
+	raw := jpegBytes(t, 400, 300, color.NRGBA{9, 9, 9, 255})
+	render := func(mode BleedMode) string {
+		d, buf := newDoc(t)
+		pg, _ := d.NewPage(PageSpec{TrimW: 100, TrimH: 75, Bleed: 3.175, BleedMode: mode})
+		// Frame flush with the left (binding) edge, bleeding past the others.
+		if err := pg.Image(src("a", 400, 300, raw), 0, -3.175, 103.175, 81.35, FullCrop, 0); err != nil {
+			t.Fatal(err)
+		}
+		p := finish(t, d, buf)
+		return string(p.Ref(p.Pages()[0].Dict, "/Contents").Inflate(t))
+	}
+	three, four := render(ThreeEdge), render(FourEdge)
+	k := MMToPt
+	// Clip rectangle x: trim offset (3.175) + frame x.
+	if !strings.Contains(three, fmtNum(3.175*k)+" ") || !strings.Contains(four, fmtNum(0)+" ") {
+		t.Logf("three:\n%s\nfour:\n%s", three, four)
+	}
+	re := regexp.MustCompile(`([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re W n`)
+	m3, m4 := re.FindStringSubmatch(three), re.FindStringSubmatch(four)
+	if m3 == nil || m4 == nil {
+		t.Fatal("no clip rect")
+	}
+	x3, _ := strconv.ParseFloat(m3[1], 64)
+	x4, _ := strconv.ParseFloat(m4[1], 64)
+	w3, _ := strconv.ParseFloat(m3[3], 64)
+	w4, _ := strconv.ParseFloat(m4[3], 64)
+	if !near(x3-x4, 3.175*k, 0.01) || !near(w4-w3, 3.175*k, 0.01) {
+		t.Errorf("four-edge should start 3.175 mm further left and be that much wider: x %v->%v w %v->%v", x3, x4, w3, w4)
+	}
+}
+
+func TestCellScalesAndClips(t *testing.T) {
+	raw := jpegBytes(t, 400, 300, color.NRGBA{9, 9, 9, 255})
+	d, buf := newDoc(t)
+	pg, _ := d.NewPage(PageSpec{TrimW: 297, TrimH: 210})
+	pg.Cell(0, 0, 148.5, 210, 0.5, func() {
+		pg.FillRect(0, 0, 297, 420, Black, 0) // local page is 297 x 420
+		_ = pg.Image(src("a", 400, 300, raw), 10, 10, 100, 75, FullCrop, 0)
+	})
+	pg.FillRect(200, 10, 5, 5, White, 0) // restored coordinate system
+	p := finish(t, d, buf)
+	c := string(p.Ref(p.Pages()[0].Dict, "/Contents").Inflate(t))
+	if !strings.Contains(c, "0.5 0 0 0.5 0 0 cm") {
+		t.Errorf("missing cell transform:\n%s", c)
+	}
+	// Local page is 420 mm tall: its top edge is y = 420 mm = 1190.55 pt.
+	if !strings.Contains(c, "0 1190.5512 841.8898 1190.5512 re f") && !strings.Contains(c, " 841.8898 1190.5512 re f") {
+		t.Errorf("local fill not positioned in cell space:\n%s", c)
+	}
+	if strings.Count(c, "\nq\n")+strings.Count(c, "q\n") < 2 || strings.Count(c, "Q") < 2 {
+		t.Error("q/Q not balanced")
+	}
+}
+
+func TestNoOutputIntent(t *testing.T) {
+	d, buf := newDoc(t)
+	d.NoOutputIntent = true
+	_, _ = d.NewPage(PageSpec{TrimW: 50, TrimH: 50})
+	p := finish(t, d, buf)
+	if strings.Contains(p.Objs[1].Dict, "OutputIntent") || bytes.Contains(buf.Bytes(), []byte("DestOutputProfile")) {
+		t.Error("output intent must be omitted")
+	}
+	if len(p.Objs) > 0 {
+		for _, o := range p.Objs {
+			if strings.Contains(o.Dict, "/N 3") {
+				t.Error("ICC stream must be omitted")
+			}
+		}
+	}
+}
+
+func TestICCProfileStructure(t *testing.T) {
+	prof := SRGBProfile()
+	if err := checkICC(prof); err != nil {
+		t.Fatal(err)
+	}
+	if len(prof)%4 != 0 {
+		t.Errorf("profile length %d not 4-byte aligned", len(prof))
+	}
+	// Every tag offset and size must be consistent and the table must not overlap the header.
+	n := int(binary.BigEndian.Uint32(prof[128:]))
+	end := 0
+	for i := 0; i < n; i++ {
+		e := prof[132+12*i:]
+		off, sz := int(binary.BigEndian.Uint32(e[4:])), int(binary.BigEndian.Uint32(e[8:]))
+		if off%4 != 0 {
+			t.Errorf("tag %s offset %d unaligned", e[:4], off)
+		}
+		if off+sz > end {
+			end = off + sz
+		}
+	}
+	if (end+3)/4*4 != len(prof) {
+		t.Errorf("tags end at %d (padded %d) but profile is %d bytes", end, (end+3)/4*4, len(prof))
+	}
+	// TRC curve is monotonic and ends at 65535.
+	for i := 0; i < n; i++ {
+		e := prof[132+12*i:]
+		if string(e[:4]) != "rTRC" {
+			continue
+		}
+		off := int(binary.BigEndian.Uint32(e[4:]))
+		cnt := int(binary.BigEndian.Uint32(prof[off+8:]))
+		prev := -1
+		for k := 0; k < cnt; k++ {
+			v := int(binary.BigEndian.Uint16(prof[off+12+2*k:]))
+			if v < prev {
+				t.Fatal("TRC not monotonic")
+			}
+			prev = v
+		}
+		if prev != 65535 || binary.BigEndian.Uint16(prof[off+12:]) != 0 {
+			t.Errorf("TRC endpoints wrong: last=%d", prev)
+		}
 	}
 }

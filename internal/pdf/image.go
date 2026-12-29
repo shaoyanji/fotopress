@@ -276,14 +276,17 @@ func (p *Page) Image(src ImageSource, x, y, w, h float64, crop Crop, alpha float
 		return fmt.Errorf("pdf: empty crop for %s", src.Key)
 	}
 	d := p.doc
+	if p.spec.BleedMode == FourEdge && !p.inCell {
+		x, y, w, h, crop = p.extendFlushEdges(x, y, w, h, crop)
+	}
 	iw, ih := w/crop.W, h/crop.H // full displayed image size on the page, mm
 	ix, iy := x-crop.X*iw, y-crop.Y*ih
 
 	var tw, th int
 	if src.W > 0 && src.H > 0 {
-		dpi := float64(src.W) / (iw / 25.4)
+		dpi := float64(src.W) / (iw * p.scale / 25.4)
 		if dpi > d.MaxDPI && d.TargetDPI > 0 {
-			tw = max(1, int(math.Round(iw/25.4*d.TargetDPI)))
+			tw = max(1, int(math.Round(iw*p.scale/25.4*d.TargetDPI)))
 			th = max(1, int(math.Round(float64(src.H)*float64(tw)/float64(src.W))))
 		}
 	}
@@ -301,4 +304,35 @@ func (p *Page) Image(src ImageSource, x, y, w, h float64, crop Crop, alpha float
 	p.op("%s %s %s %s %s %s cm /%s Do", fmtNum(m[0]), fmtNum(m[1]), fmtNum(m[2]), fmtNum(m[3]), fmtNum(m[4]), fmtNum(m[5]), obj.res)
 	p.op("Q")
 	return nil
+}
+
+// extendFlushEdges grows a frame whose edge lies exactly on a trim edge out
+// to the bleed edge, widening the crop window to match (clamped to the image,
+// so at most a few millimetres of bleed are stretched).
+func (p *Page) extendFlushEdges(x, y, w, h float64, c Crop) (float64, float64, float64, float64, Crop) {
+	const eps = 0.01
+	b := p.spec.Bleed
+	if b <= 0 {
+		return x, y, w, h, c
+	}
+	// grow extends one axis: start/length are the frame, cs/cl the crop window.
+	grow := func(start, length, total, cs, cl float64) (float64, float64, float64, float64) {
+		if math.Abs(start) <= eps { // flush with the leading edge
+			ncl := cl * (length + b) / length
+			right := cs + cl
+			ncs := math.Max(0, right-ncl)
+			cs, cl = ncs, right-ncs
+			start, length = start-b, length+b
+		}
+		if math.Abs(start+length-total) <= eps { // flush with the trailing edge
+			ncl := cl * (length + b) / length
+			right := math.Min(1, cs+ncl)
+			cl = right - cs
+			length += b
+		}
+		return start, length, cs, cl
+	}
+	nx, nw, ncx, ncw := grow(x, w, p.curW, c.X, c.W)
+	ny, nh, ncy, nch := grow(y, h, p.curH, c.Y, c.H)
+	return nx, ny, nw, nh, Crop{X: ncx, Y: ncy, W: ncw, H: nch}
 }

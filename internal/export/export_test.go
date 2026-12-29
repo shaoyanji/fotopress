@@ -385,3 +385,122 @@ func TestDownsamplingKeepsHugeImagesSmall(t *testing.T) {
 		t.Error("original JPEG embedded despite excessive resolution")
 	}
 }
+
+func memProject(t *testing.T, format string, pages int, photoBytes []byte) (*project.Project, Options) {
+	sum := sha256hex(photoBytes)
+	p, _ := project.New(project.Photobook, "n", format)
+	p.Photos = []project.PhotoRef{{Path: "mem", SHA256: sum, Width: 360, Height: 240}}
+	for i := 0; i < pages; i++ {
+		p.Pages = append(p.Pages, project.Page{Items: []project.Item{
+			{Kind: project.ItemPhoto, Photo: sum, X: 10, Y: 10, W: 90, H: 60},
+			{Kind: project.ItemText, Text: fmt.Sprintf("Seite %d – Größe", i+1), X: 10, Y: 100, W: 100, H: 8, SizePt: 12},
+		}})
+	}
+	return p, Options{Load: func(project.PhotoRef) ([]byte, error) { return photoBytes, nil }}
+}
+
+func TestNUpPlanAndRender(t *testing.T) {
+	a5 := project.Formats["a5-portrait"]
+	scale, cells, err := NUpPlan(a5, NUpSpec{Sheet: project.Size{W: 297, H: 210}, Cols: 2, Rows: 1})
+	if err != nil || scale != 1 || len(cells) != 2 || math.Abs(cells[1].X-cells[0].X-148) > 1e-9 || math.Abs(cells[0].X-0.5) > 1e-9 {
+		t.Fatalf("2xA5 on A4: scale=%v cells=%+v err=%v", scale, cells, err)
+	}
+	scale, cells, _ = NUpPlan(project.Size{W: 100, H: 150}, NUpSpec{Sheet: project.Formats["a4-portrait"], Cols: 2, Rows: 2})
+	if scale >= 1 || scale < 0.98 || len(cells) != 4 {
+		t.Errorf("4x10x15 on A4 should shrink slightly: %v", scale)
+	}
+	for _, c := range cells {
+		if c.X < -1e-9 || c.Y < -1e-9 || c.X+c.W > 210+1e-9 || c.Y+c.H > 297+1e-9 {
+			t.Errorf("cell off sheet: %+v", c)
+		}
+	}
+	if _, _, err := NUpPlan(a5, NUpSpec{Sheet: project.Size{W: 50, H: 50}, Cols: 0, Rows: 1}); err == nil {
+		t.Error("zero columns must fail")
+	}
+	if _, _, err := NUpPlan(a5, NUpSpec{Sheet: project.Size{W: 50, H: 50}, Cols: 2, Rows: 1, Margin: 30}); err == nil {
+		t.Error("no room must fail")
+	}
+
+	data := fixtureJPEG(t, 3, 360, 240, 1, time.Now())
+	p, opt := memProject(t, "a5-portrait", 5, data)
+	var buf bytes.Buffer
+	f, err := RenderNUp(p, NUpSpec{Sheet: project.Size{W: 297, H: 210}, Cols: 2, Rows: 1}, &buf, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.Pages != 3 { // 5 pages, 2 per sheet
+		t.Errorf("sheets=%d want 3", f.Pages)
+	}
+	doc := pdftest.Parse(t, buf.Bytes())
+	pg := doc.Pages()[0]
+	tb := pdftest.Box(pg.Dict, "TrimBox")
+	if math.Abs((tb[2]-tb[0])-297*pdf.MMToPt) > 0.01 {
+		t.Errorf("sheet width %v", tb[2]-tb[0])
+	}
+	text := strings.Join(doc.PageText(t, pg), "|")
+	if !strings.Contains(text, "Seite 1 – Größe") || !strings.Contains(text, "Seite 2 – Größe") {
+		t.Errorf("text %q", text)
+	}
+	if got := strings.Join(doc.PageText(t, doc.Pages()[2]), "|"); !strings.Contains(got, "Seite 5") || strings.Contains(got, "Seite 6") {
+		t.Errorf("last sheet %q", got)
+	}
+	if n := strings.Count(doc.Content(t, pg), " cm\n"); n < 3 {
+		t.Errorf("expected cell transforms, got %d cm", n)
+	}
+}
+
+func TestProviderCoverDimensionsOverrideEstimate(t *testing.T) {
+	data := fixtureJPEG(t, 3, 360, 240, 1, time.Now())
+	p, opt := memProject(t, "a4-landscape", 24, data)
+	p.Binding = project.Hardcover
+	opt.Cover = &layout.CoverDimensions{TotalW: 2*297 + 11.7 + 2*18 + 2*3, TotalH: 210 + 2*18 + 2*3, SpineMM: 11.7}
+	var buf bytes.Buffer
+	f, err := Render(p, RoleCover, &buf, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := pdftest.Parse(t, buf.Bytes())
+	tb := pdftest.Box(doc.Pages()[0].Dict, "TrimBox")
+	if math.Abs((tb[2]-tb[0])-(2*297+11.7+36)*pdf.MMToPt) > 0.01 || math.Abs((tb[3]-tb[1])-(210+36)*pdf.MMToPt) > 0.01 {
+		t.Errorf("cover trim %v x %v", tb[2]-tb[0], tb[3]-tb[1])
+	}
+	if f.Pages != 1 {
+		t.Error(f.Pages)
+	}
+	// Too-small dimensions are rejected.
+	opt.Cover = &layout.CoverDimensions{TotalW: 300, TotalH: 220, SpineMM: 5}
+	if _, err := Render(p, RoleCover, &bytes.Buffer{}, opt); err == nil {
+		t.Error("undersized cover dimensions must fail")
+	}
+}
+
+func TestFourEdgeBleedInteriorAndBleedOverride(t *testing.T) {
+	data := fixtureJPEG(t, 3, 360, 240, 1, time.Now())
+	p, opt := memProject(t, "a4-landscape", 2, data)
+	sum := p.Photos[0].SHA256
+	// Page 0 is right-hand: the photo is flush with its left (binding) edge.
+	p.Pages[0].Items = []project.Item{{Kind: project.ItemPhoto, Photo: sum, X: 0, Y: -3.175, W: 300.175, H: 216.35, Zoom: 1}}
+	clip := regexp.MustCompile(`([\d.]+) ([\d.]+) ([\d.]+) ([\d.]+) re W n`)
+	width := func(mode pdf.BleedMode) (x, w float64) {
+		var buf bytes.Buffer
+		o := opt
+		o.BleedMM, o.BleedMode = 3.175, mode
+		if _, err := Render(p, RoleInterior, &buf, o); err != nil {
+			t.Fatal(err)
+		}
+		doc := pdftest.Parse(t, buf.Bytes())
+		m := clip.FindStringSubmatch(doc.Content(t, doc.Pages()[0]))
+		fmt.Sscan(m[1], &x)
+		fmt.Sscan(m[3], &w)
+		mb := pdftest.Box(doc.Pages()[0].Dict, "MediaBox")
+		if math.Abs(mb[2]-(297+2*3.175)*pdf.MMToPt) > 0.01 {
+			t.Errorf("bleed override ignored: media %v", mb[2])
+		}
+		return
+	}
+	x3, w3 := width(pdf.ThreeEdge)
+	x4, w4 := width(pdf.FourEdge)
+	if math.Abs((x3-x4)-3.175*pdf.MMToPt) > 0.01 || math.Abs((w4-w3)-3.175*pdf.MMToPt) > 0.01 {
+		t.Errorf("four-edge should extend the binding edge: x %v->%v w %v->%v", x3, x4, w3, w4)
+	}
+}
